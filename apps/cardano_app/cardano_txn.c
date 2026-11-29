@@ -422,11 +422,11 @@ static bool cardano_parse_and_hash_txn_from_cbor(
            * length 29 */
           cbor_item_t *raw_addr_wrapped = cbor_array_get(output, 0);
           if (!cbor_isa_bytestring(raw_addr_wrapped) ||
-              29 < cbor_string_length(raw_addr_wrapped)) {
+              29 < cbor_bytestring_length(raw_addr_wrapped)) {
             return false;
           }
 
-          uint8_t *raw_addr = cbor_string_handle(raw_addr_wrapped);
+          uint8_t *raw_addr = cbor_bytestring_handle(raw_addr_wrapped);
 
           /* blake2b hash the raw address */
           uint8_t address[60] = {0};
