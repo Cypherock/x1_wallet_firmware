@@ -640,11 +640,12 @@ static bool sign_txn(uint8_t *seed,
 
   /* sign */
   hdnode_fill_public_key(&hdnode);
-  ed25519_sign(cardano_txn_context->transaction_hash,
-               CARDANO_HASHED_TXN_SIZE,
-               hdnode.private_key,
-               hdnode.public_key,
-               sig->signature);
+  ed25519_sign_ext(cardano_txn_context->transaction_hash,
+                   CARDANO_HASHED_TXN_SIZE,
+                   hdnode.private_key,
+                   hdnode.private_key_extension,
+                   hdnode.public_key + 1,
+                   sig->signature);
   memzero(seed, 64);
   memzero(&hdnode, sizeof(hdnode));
   return true;
