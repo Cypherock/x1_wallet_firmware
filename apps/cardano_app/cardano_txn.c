@@ -619,7 +619,7 @@ static bool fetch_seed(cardano_query_t *query, uint8_t *seed_out) {
   if (!reconstruct_seed(cardano_txn_context->init_info.wallet_id,
                         seed_out,
                         cardano_send_error)) {
-    memzero(seed_out, sizeof(seed_out));
+    memzero(seed_out, 64);
     return false;
   }
 
