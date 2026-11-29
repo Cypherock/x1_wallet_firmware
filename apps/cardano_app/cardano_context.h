@@ -39,8 +39,10 @@
 #define CARDANO_CHANGE_INDEX_POS 3
 #define CARDANO_WALLET_INDEX_POS 4
 
-#define CARDANO_STAKE_ADDR_LENGTH 60       // 59 should work
-#define CARDANO_PAYMENT_ADDR_LENGTH 105    // 103 should work
+/* bech32 strings incl. NUL: "stake_test1" + 47 + 6 + 1 = 65,
+ * base address "addr_test1" + 92 + 6 + 1 = 109 */
+#define CARDANO_STAKE_ADDR_LENGTH 70
+#define CARDANO_PAYMENT_ADDR_LENGTH 115
 
 #define CARDANO_PUBLIC_KEY_SIZE 32
 #define CARDANO_HASHED_TXN_SIZE 32
