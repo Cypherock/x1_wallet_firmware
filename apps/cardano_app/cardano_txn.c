@@ -418,25 +418,39 @@ static bool cardano_parse_and_hash_txn_from_cbor(
             return false;
           }
 
-          /* first element is a byte string of raw address of not more than
-           * length 29 */
+          /* first element is the raw address bytes */
           cbor_item_t *raw_addr_wrapped = cbor_array_get(output, 0);
-          if (!cbor_isa_bytestring(raw_addr_wrapped) ||
-              29 < cbor_bytestring_length(raw_addr_wrapped)) {
+          if (!cbor_isa_bytestring(raw_addr_wrapped)) {
             return false;
           }
 
+          const size_t raw_addr_len = cbor_bytestring_length(raw_addr_wrapped);
           uint8_t *raw_addr = cbor_bytestring_handle(raw_addr_wrapped);
+          if (1 > raw_addr_len) {
+            return false;
+          }
 
-          /* blake2b hash the raw address */
-          uint8_t address[60] = {0};
-          blake2b(raw_addr, 29, address, 28);
+          /* header: high nibble = address type, low nibble = network id
+           *   0-3: base (payment + stake credential)  -> 57 bytes
+           *   6-7: enterprise (payment credential)    -> 29 bytes
+           *   others (pointer, reward, byron) are not accepted as outputs */
+          const uint8_t addr_type = raw_addr[0] >> 4;
+          const uint8_t addr_network = raw_addr[0] & 0x0f;
+          const size_t expected_len =
+              (addr_type <= 3)                      ? 57
+              : (addr_type == 6 || addr_type == 7) ? 29
+                                                    : 0;
 
-          /* convert to 5 bit symbols */
-          uint8_t raw_addr_5bit[64];
+          if (0 == expected_len || raw_addr_len != expected_len ||
+              CARDANO_NETWORK_ID != addr_network) {
+            return false;
+          }
+
+          /* convert to 5 bit symbols: ceil(57 * 8 / 5) = 92 */
+          uint8_t raw_addr_5bit[96];
           size_t raw_addr_5bit_len = 0;
           if (!convert_bits_bech32(
-                  raw_addr_5bit, &raw_addr_5bit_len, raw_addr, 29)) {
+                  raw_addr_5bit, &raw_addr_5bit_len, raw_addr, raw_addr_len)) {
             return false;
           }
 
