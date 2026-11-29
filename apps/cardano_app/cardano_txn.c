@@ -545,6 +545,8 @@ static bool fetch_valid_transaction(cardano_query_t *query) {
   if (!cardano_parse_and_hash_txn_from_cbor(cardano_txn_context->transaction,
                                             total_txn_size,
                                             cardano_txn_context)) {
+    cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                       ERROR_DATA_FLOW_INVALID_DATA);
     return false;
   }
 
