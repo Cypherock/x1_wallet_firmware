@@ -68,6 +68,7 @@
 #include "exchange_api.h"
 #include "exchange_context.h"
 #include "exchange_main.h"
+#include "exchange_priv.h"
 #include "memzero.h"
 #include "ui_delay.h"
 
@@ -108,6 +109,7 @@ static bool check_which_request(const exchange_query_t *query,
  *****************************************************************************/
 
 static bool g_is_private_send_flow = false;
+static uint32_t g_private_send_applet_id = 0;
 
 /*****************************************************************************
  * GLOBAL VARIABLES
@@ -140,9 +142,13 @@ void exchange_initiate_flow(exchange_query_t *query) {
     return;
   }
 
-  // Clear existing composable app queue
-  caq_clear();
-  g_is_private_send_flow = false;
+  if (!caq_is_empty()) {
+    exchange_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                        ERROR_DATA_FLOW_INVALID_REQUEST);
+    return;
+  }
+
+  exchange_reset_flow_type();
 
   delay_scr_init("Swap flow initiated", DELAY_TIME);
 
@@ -207,9 +213,15 @@ void exchange_initiate_private_send(exchange_query_t *query) {
     return;
   }
 
-  // Clear existing composable app queue
-  caq_clear();
+  if (!caq_is_empty()) {
+    exchange_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                        ERROR_DATA_FLOW_INVALID_REQUEST);
+    return;
+  }
+
   g_is_private_send_flow = true;
+  g_private_send_applet_id =
+      query->initiate_flow.initiate_private_send.from.applet_id;
 
   delay_scr_init(UI_TEXT_PRIVATE_SEND_INITIATED, DELAY_TIME);
 
@@ -263,4 +275,13 @@ void exchange_initiate_private_send(exchange_query_t *query) {
 
 bool exchange_is_private_send_flow(void) {
   return g_is_private_send_flow;
+}
+
+void exchange_reset_flow_type(void) {
+  g_is_private_send_flow = false;
+  g_private_send_applet_id = 0;
+}
+
+uint32_t exchange_get_private_send_applet_id(void) {
+  return g_private_send_applet_id;
 }

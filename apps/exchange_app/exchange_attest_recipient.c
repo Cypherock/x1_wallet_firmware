@@ -67,7 +67,9 @@
 #include "constant_texts.h"
 #include "exchange/attest_recipient.pb.h"
 #include "exchange_api.h"
+#include "exchange_chain_map.h"
 #include "exchange_main.h"
+#include "exchange_priv.h"
 #include "memzero.h"
 #include "status_api.h"
 #include "ui_core_confirm.h"
@@ -82,7 +84,7 @@
 #define ATTEST_ADDRESS_MAX 256
 // prefix + ':' + chain + ':' + address + NUL
 #define ATTEST_MESSAGE_MAX                                                     \
-  (sizeof(ATTEST_PREFIX) + ATTEST_CHAIN_MAX + ATTEST_ADDRESS_MAX)
+  (sizeof(ATTEST_PREFIX) + ATTEST_CHAIN_MAX + ATTEST_ADDRESS_MAX + 2)
 
 /*****************************************************************************
  * STATIC FUNCTION PROTOTYPES
@@ -142,7 +144,8 @@ static bool validate_input(
     }
   }
 
-  return true;
+  return exchange_validate_chain_applet(req->chain,
+                                        exchange_get_private_send_applet_id());
 }
 
 /*****************************************************************************

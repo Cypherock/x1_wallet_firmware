@@ -143,9 +143,10 @@ void exchange_close_flow(exchange_query_t *query) {
   core_clear_shared_context();
 
   delay_scr_init(exchange_is_private_send_flow() ? UI_TEXT_PRIVATE_SEND_CLOSED
-                                                 : "Swap flow closed",
+                                                 : UI_TEXT_SWAP_CLOSED,
                  DELAY_TIME);
 
+  exchange_reset_flow_type();
   result.close_flow.which_response = EXCHANGE_CLOSE_FLOW_RESPONSE_RESULT_TAG;
   exchange_send_result(&result);
 }

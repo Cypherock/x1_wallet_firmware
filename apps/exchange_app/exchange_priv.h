@@ -67,6 +67,17 @@ void exchange_initiate_private_send(exchange_query_t *query);
 bool exchange_is_private_send_flow(void);
 
 /**
+ * @brief Clears the stored flow type once the flow is closed.
+ */
+void exchange_reset_flow_type(void);
+
+/**
+ * @brief Returns the id of the app selected when the Private Send flow was
+ * initiated (0 if no Private Send flow is active).
+ */
+uint32_t exchange_get_private_send_applet_id(void);
+
+/**
  * @brief Shows the Private Send recipient on the device and, on user
  * confirmation, signs the canonical "PS1:<chain>:<address>" message with the
  * device key and stores the signature in the shared context.

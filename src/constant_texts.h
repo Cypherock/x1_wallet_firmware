@@ -36,6 +36,7 @@
 #define UI_TEXT_PRIVATE_SEND_VERIFY_RECIPIENT "Verify recipient on %s"
 #define UI_TEXT_PRIVATE_SEND_INITIATED "Private send initiated"
 #define UI_TEXT_PRIVATE_SEND_CLOSED "Private send closed"
+#define UI_TEXT_SWAP_CLOSED "Swap flow closed"
 #define UI_TEXT_BTC_RECEIVER "Receiver #%d"
 #define UI_TEXT_BTC_FEE "Transaction fee"
 #define UI_TEXT_SIGN_PROMPT "Sign %s message on %s from %s"
