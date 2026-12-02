@@ -109,7 +109,6 @@ static bool check_which_request(const exchange_query_t *query,
  *****************************************************************************/
 
 static bool g_is_private_send_flow = false;
-static uint32_t g_private_send_applet_id = 0;
 
 /*****************************************************************************
  * GLOBAL VARIABLES
@@ -220,8 +219,6 @@ void exchange_initiate_private_send(exchange_query_t *query) {
   }
 
   g_is_private_send_flow = true;
-  g_private_send_applet_id =
-      query->initiate_flow.initiate_private_send.from.applet_id;
 
   delay_scr_init(UI_TEXT_PRIVATE_SEND_INITIATED, DELAY_TIME);
 
@@ -279,9 +276,4 @@ bool exchange_is_private_send_flow(void) {
 
 void exchange_reset_flow_type(void) {
   g_is_private_send_flow = false;
-  g_private_send_applet_id = 0;
-}
-
-uint32_t exchange_get_private_send_applet_id(void) {
-  return g_private_send_applet_id;
 }
