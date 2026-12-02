@@ -396,10 +396,11 @@ static bool fetch_transaction_meta(canton_query_t *query) {
     return false;
   }
 
-  // every node must be reachable from a root, so a tree needs at least one
-  // root and no more roots than nodes
+  // every node must be reachable from a root. Each transaction we sign comes
+  // from a single command, so it has exactly one root: the action shown to
+  // the user. Any further root would be signed without being shown.
   uint32_t roots_count = query->sign_txn.txn_meta.roots_count;
-  if (nodes_count == 0 || roots_count == 0 || roots_count > nodes_count) {
+  if (nodes_count == 0 || roots_count != 1) {
     canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                       ERROR_DATA_FLOW_INVALID_DATA);
     return false;
