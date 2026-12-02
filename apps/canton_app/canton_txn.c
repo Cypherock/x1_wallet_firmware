@@ -772,6 +772,16 @@ static bool get_user_verification(void) {
     }
   }
 
+  // a preapproval or merge delegation is only granted to Cypherock's provider
+  // party, else a host could make another party the user's delegate
+  if ((txn_type == CANTON_TXN_TYPE_PREAPPROVAL ||
+       txn_type == CANTON_TXN_TYPE_MERGE_DELEGATION_PROPOSAL) &&
+      !canton_is_cypherock_provider_party(display_info->provider_party_id)) {
+    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+
   canton_instrument_data_t instrument_data = {0};
   if (txn_type != CANTON_TXN_TYPE_PREAPPROVAL &&
       txn_type != CANTON_TXN_TYPE_MERGE_DELEGATION_PROPOSAL) {

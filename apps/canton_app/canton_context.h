@@ -106,6 +106,8 @@ typedef struct {
   uint64_t start_time;
   uint64_t expiry_time;
   char owner_party_id[CANTON_PARTY_ID_STR_SIZE_MAX];
+  // provider of a transfer preapproval or operator of a merge delegation
+  char provider_party_id[CANTON_PARTY_ID_STR_SIZE_MAX];
   canton_instrument_t instrument;
   // TODO: add more fields if/when required like memo, fee, etc.
 } canton_txn_display_info_t;

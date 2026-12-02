@@ -429,6 +429,8 @@ const static char *ADMIN_LABEL = "admin";
 const static char *ID_LABEL = "id";
 const static char *DELEGATION_LABEL = "delegation";
 const static char *OWNER_LABEL = "owner";
+const static char *PROVIDER_LABEL = "provider";
+const static char *OPERATOR_LABEL = "operator";
 
 /*****************************************************************************
  * GLOBAL VARIABLES
@@ -1982,6 +1984,15 @@ static bool parse_display_info(const char *choice_id,
                                  preapproval_value->party)) {
           return false;
         }
+      } else if (strcmp(cstr(preapproval_field->label), PROVIDER_LABEL) == 0) {
+        if (CANTON_VALUE_PARTY_TAG != preapproval_value->which_sum) {
+          continue;
+        }
+        if (!copy_display_string(display_info->provider_party_id,
+                                 sizeof(display_info->provider_party_id),
+                                 preapproval_value->party)) {
+          return false;
+        }
       }
     }
   } else if (strcmp(choice_id, MERGE_DELEGATION_PROPOSAL_CHOICE_ID) == 0) {
@@ -2036,6 +2047,16 @@ static bool parse_display_info(const char *choice_id,
             }
             if (!copy_display_string(display_info->owner_party_id,
                                      sizeof(display_info->owner_party_id),
+                                     merge_delegation_value->party)) {
+              return false;
+            }
+          } else if (strcmp(cstr(merge_delegation_field->label),
+                            OPERATOR_LABEL) == 0) {
+            if (CANTON_VALUE_PARTY_TAG != merge_delegation_value->which_sum) {
+              continue;
+            }
+            if (!copy_display_string(display_info->provider_party_id,
+                                     sizeof(display_info->provider_party_id),
                                      merge_delegation_value->party)) {
               return false;
             }
