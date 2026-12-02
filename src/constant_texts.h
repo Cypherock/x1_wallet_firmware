@@ -92,6 +92,7 @@
 #define UI_TEXT_HOURS "%llu hours "
 #define UI_TEXT_MINS "%llu mins"
 #define UI_TEXT_EXPIRY "Expiry"
+#define UI_TEXT_MEMO "Memo"
 #define UI_TEXT_VERIFY_INSTRUMENT_ID "Verify Token/Instrument ID"
 #define UI_TEXT_VERIFY_INSTRUMENT_ADMIN "Verify Token/Instrument Admin"
 #define UI_TEXT_NAMESPACE "Namespace"

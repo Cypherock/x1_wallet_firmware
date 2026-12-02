@@ -893,6 +893,13 @@ static bool get_user_verification(void) {
     }
   }
 
+  // verify memo: it is signed and exchanges use it to attribute deposits
+  if (display_info->has_memo &&
+      !core_scroll_page(
+          UI_TEXT_MEMO, display_info->memo_display, canton_send_error)) {
+    return false;
+  }
+
   // verify expiry
   if (txn_type == CANTON_TXN_TYPE_TRANSFER && display_info->start_time != 0 &&
       display_info->expiry_time != 0) {
