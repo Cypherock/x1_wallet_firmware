@@ -429,6 +429,12 @@ const static char *ADMIN_LABEL = "admin";
 const static char *ID_LABEL = "id";
 const static char *DELEGATION_LABEL = "delegation";
 const static char *OWNER_LABEL = "owner";
+const static char *PROVIDER_LABEL = "provider";
+const static char *OPERATOR_LABEL = "operator";
+const static char *META_LABEL = "meta";
+const static char *VALUES_LABEL = "values";
+// key of the transfer memo in the token standard metadata
+const static char *MEMO_KEY = "splice.lfdecentralizedtrust.org/reason";
 
 /*****************************************************************************
  * GLOBAL VARIABLES
@@ -1760,6 +1766,66 @@ static bool copy_display_string(char *dst, size_t dst_size, const char *src) {
   return true;
 }
 
+/**
+ * Formats the memo for display: in full up to CANTON_MEMO_DISPLAY_FULL_MAX
+ * chars, else its first CANTON_MEMO_DISPLAY_PREFIX chars and the count of the
+ * hidden ones, so an appended tail still changes what is shown. Chars that
+ * are not printable ASCII are shown as '?'.
+ */
+static void set_memo_display(canton_txn_display_info_t *display_info,
+                             const char *memo) {
+  size_t len = strlen(memo);
+  size_t shown =
+      (len <= CANTON_MEMO_DISPLAY_FULL_MAX) ? len : CANTON_MEMO_DISPLAY_PREFIX;
+
+  memzero(display_info->memo_display, sizeof(display_info->memo_display));
+  for (size_t i = 0; i < shown; i++) {
+    unsigned char c = (unsigned char)memo[i];
+    display_info->memo_display[i] = (c >= 0x20 && c < 0x7f) ? (char)c : '?';
+  }
+  if (shown < len) {
+    snprintf(display_info->memo_display + shown,
+             sizeof(display_info->memo_display) - shown,
+             "... (+%lu chars)",
+             (unsigned long)(len - shown));
+  }
+  display_info->has_memo = (0 < len);
+}
+
+/**
+ * Reads the memo from the transfer metadata record (meta.values[MEMO_KEY]).
+ * A memo key given twice is rejected, as only one of the values could be shown.
+ */
+static bool parse_memo_from_meta_record(
+    const canton_record_t *meta_record,
+    canton_txn_display_info_t *display_info) {
+  bool memo_seen = false;
+  for (size_t i = 0; i < meta_record->fields_count; i++) {
+    const canton_record_field_t *meta_field = &meta_record->fields[i];
+    const canton_value_t *meta_value = meta_field->value;
+    if (!meta_value || 0 != strcmp(cstr(meta_field->label), VALUES_LABEL) ||
+        CANTON_VALUE_TEXT_MAP_TAG != meta_value->which_sum ||
+        !meta_value->text_map) {
+      continue;
+    }
+
+    const canton_text_map_t *values = meta_value->text_map;
+    for (size_t j = 0; j < values->entries_count; j++) {
+      const canton_text_map_entry_t *entry = &values->entries[j];
+      if (0 != strcmp(cstr(entry->key), MEMO_KEY)) {
+        continue;
+      }
+      if (memo_seen || !entry->value ||
+          CANTON_VALUE_TEXT_TAG != entry->value->which_sum) {
+        return false;
+      }
+      memo_seen = true;
+      set_memo_display(display_info, cstr(entry->value->text));
+    }
+  }
+  return true;
+}
+
 static bool parse_display_info_from_transfer_record(
     const canton_record_t *record,
     canton_txn_display_info_t *display_info) {
@@ -1780,6 +1846,9 @@ static bool parse_display_info_from_transfer_record(
       }
 
       display_info->start_time = display_info->expiry_time = 0;
+      display_info->has_memo = false;
+      memzero(display_info->memo_display, sizeof(display_info->memo_display));
+      bool meta_seen = false;
 
       canton_record_t *transfer_record = transfer_value->record;
       for (size_t j = 0; j < transfer_record->fields_count; j++) {
@@ -1866,9 +1935,21 @@ static bool parse_display_info_from_transfer_record(
               }
             }
           }
+        } else if (strcmp(cstr(display_field->label), META_LABEL) == 0) {
+          if (CANTON_VALUE_RECORD_TAG != display_value->which_sum ||
+              !display_value->record) {
+            continue;
+          }
+          // a second metadata record could carry a memo that is not shown
+          if (meta_seen) {
+            return false;
+          }
+          meta_seen = true;
+          if (!parse_memo_from_meta_record(display_value->record,
+                                           display_info)) {
+            return false;
+          }
         }
-
-        // TODO: Parse other fields as well like meta->memo
       }
     }
   }
@@ -1982,6 +2063,15 @@ static bool parse_display_info(const char *choice_id,
                                  preapproval_value->party)) {
           return false;
         }
+      } else if (strcmp(cstr(preapproval_field->label), PROVIDER_LABEL) == 0) {
+        if (CANTON_VALUE_PARTY_TAG != preapproval_value->which_sum) {
+          continue;
+        }
+        if (!copy_display_string(display_info->provider_party_id,
+                                 sizeof(display_info->provider_party_id),
+                                 preapproval_value->party)) {
+          return false;
+        }
       }
     }
   } else if (strcmp(choice_id, MERGE_DELEGATION_PROPOSAL_CHOICE_ID) == 0) {
@@ -2036,6 +2126,16 @@ static bool parse_display_info(const char *choice_id,
             }
             if (!copy_display_string(display_info->owner_party_id,
                                      sizeof(display_info->owner_party_id),
+                                     merge_delegation_value->party)) {
+              return false;
+            }
+          } else if (strcmp(cstr(merge_delegation_field->label),
+                            OPERATOR_LABEL) == 0) {
+            if (CANTON_VALUE_PARTY_TAG != merge_delegation_value->which_sum) {
+              continue;
+            }
+            if (!copy_display_string(display_info->provider_party_id,
+                                     sizeof(display_info->provider_party_id),
                                      merge_delegation_value->party)) {
               return false;
             }

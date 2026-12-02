@@ -49,6 +49,11 @@
    CANTON_FINGERPRINT_STR_SIZE - 2) /*for null byte*/
 #define CANTON_PARTY_ID_STR_SIZE_MAX 256
 #define CANTON_CONTRACT_ID_STR_SIZE_MAX 256
+// a memo up to this many chars is shown in full; a longer one is shown as
+// its first CANTON_MEMO_DISPLAY_PREFIX chars followed by "... (+N chars)"
+#define CANTON_MEMO_DISPLAY_FULL_MAX 64
+#define CANTON_MEMO_DISPLAY_PREFIX 48
+#define CANTON_MEMO_DISPLAY_SIZE 96
 #define CANTON_INPUT_CONTRACT_HASH_SIZE 8 + SHA256_DIGEST_LENGTH
 #define ENCODED_TXN_LENGTH                                                     \
   ((4 + 1 + SHA256_DIGEST_LENGTH + SHA256_DIGEST_LENGTH))
@@ -106,8 +111,13 @@ typedef struct {
   uint64_t start_time;
   uint64_t expiry_time;
   char owner_party_id[CANTON_PARTY_ID_STR_SIZE_MAX];
+  // provider of a transfer preapproval or operator of a merge delegation
+  char provider_party_id[CANTON_PARTY_ID_STR_SIZE_MAX];
   canton_instrument_t instrument;
-  // TODO: add more fields if/when required like memo, fee, etc.
+  // transfer memo as shown: in full up to CANTON_MEMO_DISPLAY_FULL_MAX chars,
+  // else its start and the count of hidden chars. Empty when there is none.
+  bool has_memo;
+  char memo_display[CANTON_MEMO_DISPLAY_SIZE];
 } canton_txn_display_info_t;
 
 typedef struct {

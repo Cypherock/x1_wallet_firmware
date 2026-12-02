@@ -117,6 +117,16 @@ bool get_party_id(const uint8_t *public_key, char *party_id);
 bool verify_party_id(uint8_t *public_key, char *party_id);
 
 /**
+ * @brief Checks that a party is Cypherock's provider party: the mainnet
+ * participant or the testnet one. It hosts users' parties and is the provider
+ * of their transfer preapprovals and merge delegations.
+ *
+ * @param[in] party_id NUL-terminated party id
+ * @return bool true if the party is one of Cypherock's provider parties
+ */
+bool canton_is_cypherock_provider_party(const char *party_id);
+
+/**
  * @brief Returns the raw Ed25519 key of a 44-byte serialized signing key, which
  * must be a DER SubjectPublicKeyInfo (12-byte header + 32-byte key)
  *

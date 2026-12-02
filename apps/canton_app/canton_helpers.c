@@ -265,6 +265,28 @@ bool verify_party_id(uint8_t *public_key, char *party_id) {
   return true;
 }
 
+bool canton_is_cypherock_provider_party(const char *party_id) {
+  // Cypherock's mainnet participant and the testnet one. A party id ends in
+  // its namespace fingerprint, so another participant can not reuse it.
+  static const char *const provider_party_ids[] = {
+      "cypherock-mainnet-1::"
+      "1220583c5b03a866fd8e5f09737cdb51818c7b4b52a8e8c9b0cc2f4d1b082e95b6d9",
+      "openvector-testnet-1::"
+      "1220808cf538c53d879a8c318c11f9e002b96879ee28925fecfa07c0273cd6e334cb",
+  };
+  if (NULL == party_id) {
+    return false;
+  }
+  for (size_t i = 0;
+       i < sizeof(provider_party_ids) / sizeof(provider_party_ids[0]);
+       i++) {
+    if (0 == strcmp(party_id, provider_party_ids[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const uint8_t *canton_ed25519_key_from_spki(const uint8_t *serialized_key) {
   // DER: SEQUENCE { SEQUENCE { OID 1.3.101.112 (Ed25519) } BIT STRING (32) }
   static const uint8_t ed25519_spki_header[12] = {
