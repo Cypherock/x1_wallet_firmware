@@ -418,25 +418,39 @@ static bool cardano_parse_and_hash_txn_from_cbor(
             return false;
           }
 
-          /* first element is a byte string of raw address of not more than
-           * length 29 */
+          /* first element is the raw address bytes */
           cbor_item_t *raw_addr_wrapped = cbor_array_get(output, 0);
-          if (!cbor_isa_bytestring(raw_addr_wrapped) ||
-              29 < cbor_string_length(raw_addr_wrapped)) {
+          if (!cbor_isa_bytestring(raw_addr_wrapped)) {
             return false;
           }
 
-          uint8_t *raw_addr = cbor_string_handle(raw_addr_wrapped);
+          const size_t raw_addr_len = cbor_bytestring_length(raw_addr_wrapped);
+          uint8_t *raw_addr = cbor_bytestring_handle(raw_addr_wrapped);
+          if (1 > raw_addr_len) {
+            return false;
+          }
 
-          /* blake2b hash the raw address */
-          uint8_t address[60] = {0};
-          blake2b(raw_addr, 29, address, 28);
+          /* header: high nibble = address type, low nibble = network id
+           *   0-3: base (payment + stake credential)  -> 57 bytes
+           *   6-7: enterprise (payment credential)    -> 29 bytes
+           *   others (pointer, reward, byron) are not accepted as outputs */
+          const uint8_t addr_type = raw_addr[0] >> 4;
+          const uint8_t addr_network = raw_addr[0] & 0x0f;
+          const size_t expected_len =
+              (addr_type <= 3)                      ? 57
+              : (addr_type == 6 || addr_type == 7) ? 29
+                                                    : 0;
 
-          /* convert to 5 bit symbols */
-          uint8_t raw_addr_5bit[64];
+          if (0 == expected_len || raw_addr_len != expected_len ||
+              CARDANO_NETWORK_ID != addr_network) {
+            return false;
+          }
+
+          /* convert to 5 bit symbols: ceil(57 * 8 / 5) = 92 */
+          uint8_t raw_addr_5bit[96];
           size_t raw_addr_5bit_len = 0;
           if (!convert_bits_bech32(
-                  raw_addr_5bit, &raw_addr_5bit_len, raw_addr, 29)) {
+                  raw_addr_5bit, &raw_addr_5bit_len, raw_addr, raw_addr_len)) {
             return false;
           }
 
@@ -545,6 +559,8 @@ static bool fetch_valid_transaction(cardano_query_t *query) {
   if (!cardano_parse_and_hash_txn_from_cbor(cardano_txn_context->transaction,
                                             total_txn_size,
                                             cardano_txn_context)) {
+    cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                       ERROR_DATA_FLOW_INVALID_DATA);
     return false;
   }
 
@@ -619,7 +635,7 @@ static bool fetch_seed(cardano_query_t *query, uint8_t *seed_out) {
   if (!reconstruct_seed(cardano_txn_context->init_info.wallet_id,
                         seed_out,
                         cardano_send_error)) {
-    memzero(seed_out, sizeof(seed_out));
+    memzero(seed_out, 64);
     return false;
   }
 
@@ -640,11 +656,12 @@ static bool sign_txn(uint8_t *seed,
 
   /* sign */
   hdnode_fill_public_key(&hdnode);
-  ed25519_sign(cardano_txn_context->transaction_hash,
-               CARDANO_HASHED_TXN_SIZE,
-               hdnode.private_key,
-               hdnode.public_key,
-               sig->signature);
+  ed25519_sign_ext(cardano_txn_context->transaction_hash,
+                   CARDANO_HASHED_TXN_SIZE,
+                   hdnode.private_key,
+                   hdnode.private_key_extension,
+                   hdnode.public_key + 1,
+                   sig->signature);
   memzero(seed, 64);
   memzero(&hdnode, sizeof(hdnode));
   return true;

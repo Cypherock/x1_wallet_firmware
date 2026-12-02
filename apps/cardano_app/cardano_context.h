@@ -39,19 +39,28 @@
 #define CARDANO_CHANGE_INDEX_POS 3
 #define CARDANO_WALLET_INDEX_POS 4
 
-#define CARDANO_STAKE_ADDR_LENGTH 60       // 59 should work
-#define CARDANO_PAYMENT_ADDR_LENGTH 105    // 103 should work
+/* bech32 strings incl. NUL: "stake_test1" + 47 + 6 + 1 = 65,
+ * base address "addr_test1" + 92 + 6 + 1 = 109 */
+#define CARDANO_STAKE_ADDR_LENGTH 70
+#define CARDANO_PAYMENT_ADDR_LENGTH 115
 
 #define CARDANO_PUBLIC_KEY_SIZE 32
 #define CARDANO_HASHED_TXN_SIZE 32
 
 #define CARDANO_STAKE_ADDR_DRV_CONST 0xe0
-#define CARDANO_NETWORK_ID_TESTNET 0x02
+#define CARDANO_NETWORK_ID_TESTNET 0x00
 #define CARDANO_NETWORK_ID_MAINNET 0x01
-#define CARDANO_NETWORK_ID CARDANO_NETWORK_ID_MAINNET
+#define CARDANO_NETWORK_ID CARDANO_NETWORK_ID_TESTNET
 
-#define STAKE_BECH32_PREFIX "stake"
-#define PAYMENT_BECH32_PREFIX "addr"
+#if CARDANO_NETWORK_ID == CARDANO_NETWORK_ID_MAINNET
+    #define STAKE_BECH32_PREFIX "stake"
+    #define PAYMENT_BECH32_PREFIX "addr"
+#elif CARDANO_NETWORK_ID == CARDANO_NETWORK_ID_TESTNET
+    #define STAKE_BECH32_PREFIX "stake_test"
+    #define PAYMENT_BECH32_PREFIX "addr_test"
+#else
+    #error "CARDANO_NETWORK_ID must be MAINNET or TESTNET"
+#endif
 
 /*****************************************************************************
  * TYPEDEFS
