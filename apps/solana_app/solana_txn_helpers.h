@@ -26,6 +26,9 @@
 #define SOLANA_DECIMAL (9U)
 
 #define SOLANA_ACCOUNT_ADDRESS_LENGTH 32
+// rent-exempt minimum of a 200-byte stake account: (128 + 200) bytes x 3480
+// lamports per byte-year x 2 years. A split funds its new account with this.
+#define SOLANA_STAKE_ACCOUNT_RENT_EXEMPT_RESERVE 2282880ULL
 #define SOLANA_BLOCKHASH_LENGTH 32
 
 /// v0 versioned transaction message prefix byte (MSB set = version number in
@@ -152,6 +155,7 @@ enum SOLANA_ERROR_CODES {
   SOL_V_UNSUPPORTED_SPLIT_COUNT,
   SOL_V_MIXED_STAKE_OPERATION,
   SOL_ALLOCATION_FAILED,
+  SOL_V_SPLIT_FUNDING_TOO_HIGH,
 };
 
 // Which union member of solana_instruction.program is populated. Only set for

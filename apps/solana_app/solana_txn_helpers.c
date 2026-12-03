@@ -604,6 +604,7 @@ int solana_validate_unsigned_txn(const solana_unsigned_txn *utxn) {
   bool allocate_with_seed_found = false;
   const uint8_t *allocate_new_account = NULL;
   const uint8_t *transfer_recipient = NULL;
+  uint64_t transfer_lamports = 0;
   const uint8_t *split_destination = NULL;
   int withdraw_instruction_count = 0;
   int compute_budget_instruction_count = 0;
@@ -628,6 +629,7 @@ int solana_validate_unsigned_txn(const solana_unsigned_txn *utxn) {
           transfer_instruction_found = true;
           transfer_recipient =
               utxn->instruction[i].program.transfer.recipient_account;
+          transfer_lamports = utxn->instruction[i].program.transfer.lamports;
           break;
 
         case SSI_CREATE_ACCOUNT_WITH_SEED: {
@@ -818,6 +820,12 @@ int solana_validate_unsigned_txn(const solana_unsigned_txn *utxn) {
                  allocate_new_account,
                  SOLANA_ACCOUNT_ADDRESS_LENGTH) != 0)
         return SOL_V_STAKE_AUTHORITY_MISMATCH;
+      // the transfer only pays the new account's rent reserve. The split
+      // source is not known to be the user's, and the new account inherits
+      // its authorities, so anything above the reserve could go to whoever
+      // controls the source.
+      if (transfer_lamports > SOLANA_STAKE_ACCOUNT_RENT_EXEMPT_RESERVE)
+        return SOL_V_SPLIT_FUNDING_TOO_HIGH;
     }
   }
 
