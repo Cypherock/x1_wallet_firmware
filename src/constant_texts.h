@@ -39,6 +39,16 @@
 #define UI_TEXT_TXN_FEE "Transaction fee"
 #define UI_TEXT_SEND_TXN_FEE "%s %s"
 #define UI_TEXT_VERIFY_AMOUNT "Verify amount\n%s\n%s"
+#define UI_TEXT_VERIFY_STAKE_AMOUNT                                            \
+  "Verify stake amount\n(incl. rent reserve)\n%s\n%s"
+#define UI_TEXT_DEACTIVATE_STAKE_EXPLAINER                                     \
+  "Each time you stake, a new stake account is created to hold it. "           \
+  "Deactivating starts a cooldown before you can withdraw to your wallet. "    \
+  "Based on the amount you entered, this will deactivate %d stake account(s)."
+#define UI_TEXT_VERIFY_SPLIT_AMOUNT                                            \
+  "%s %s moves into your new stake account as part of a split, funding its "   \
+  "rent-exempt reserve."
+#define UI_TEXT_VERIFY_WITHDRAW_AMOUNT "%s %s"
 #define UI_TEXT_PAIRING_TAP_CARD "Tap Card #%d to pair"
 #define UI_TEXT_WALLET_LOCKED_WAIT_MSG "%s is currently locked\nWait for %d %s"
 #define UI_TEXT_PIN_INS1 "In next step you can setup an alphanumeric PIN for %s"
@@ -292,6 +302,10 @@ extern const char *ui_text_confirm_passphrase;
 extern const char *ui_text_receive_on;
 extern const char *ui_text_verify_address;
 extern const char *ui_text_verify_amount;
+extern const char *ui_text_verify_everstake_validator;
+extern const char *ui_text_deactivate_solana_staking;
+extern const char *ui_text_verify_split_amount;
+extern const char *ui_text_verify_withdraw_amount;
 extern const char *ui_text_verify_contract;
 extern const char *ui_text_unverified_contract;
 extern const char *ui_text_verify_token_address;
@@ -436,6 +450,20 @@ extern const char *ui_text_principal_id;
 extern const char *ui_text_account_id;
 extern const char *ui_text_verify_principal_id;
 extern const char *ui_text_verify_account_id;
+
+// EVM staking
+extern const char *ui_text_stake_eth_everstake;
+extern const char *ui_text_unstake_eth_everstake;
+extern const char *ui_text_claim_unstaked_eth_everstake;
+extern const char *ui_text_approve_pol_staking;
+extern const char *ui_text_stake_pol_everstake;
+extern const char *ui_text_unstake_pol_everstake;
+extern const char *ui_text_claim_unstaked_pol_everstake;
+extern const char *ui_text_claim_rewards_pol_everstake;
+extern const char *ui_text_restake_pol_everstake;
+extern const char *ui_text_unlimited_approval;
+extern const char *ui_text_infinite;
+extern const char *ui_text_pol;
 
 #ifdef ALLOW_LOG_EXPORT
 extern const char *ui_text_send_logs_prompt;
