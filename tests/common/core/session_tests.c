@@ -122,7 +122,8 @@ TEST(core_session_test, core_session_aes_encrypt_session_state_terminated) {
       66,
       test_bytes);
   uint16_t len = 32;
-  session_error_type_e status = session_aes_encrypt(test_bytes, &len);
+  session_error_type_e status =
+      session_aes_encrypt(test_bytes, &len, sizeof(test_bytes));
   TEST_ASSERT_EQUAL(SESSION_INVALID_STATE_ERROR, status);
 }
 

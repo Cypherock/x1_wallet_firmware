@@ -686,8 +686,10 @@ static bool serialize_packet(void) {
 static bool encrypt_packet(void) {
   SET_FLOW_TAG(ENCRYPTION_PACKET_ENCRYPT_FLOW);
   bool was_encryption_successful =
-      session_aes_encrypt(encryption_context->payload.encrypted_data.bytes,
-                          &encryption_context->payload.encrypted_data.size) ==
+      session_aes_encrypt(
+          encryption_context->payload.encrypted_data.bytes,
+          &encryption_context->payload.encrypted_data.size,
+          sizeof(encryption_context->payload.encrypted_data.bytes)) ==
       SESSION_ENCRYPTION_OK;
   if (!was_encryption_successful) {
     SET_ERROR_TYPE(ENCRYPTION_SESSION_ENCRYPTION_FAIL_ERROR);
