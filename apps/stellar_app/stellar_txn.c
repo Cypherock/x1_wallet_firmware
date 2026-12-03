@@ -561,6 +561,19 @@ static bool sign_txn(uint8_t *signature) {
     return false;
   }
 
+  // the debited account is not shown, so it must be the user's own account:
+  // the key may also be a signer on other accounts
+  if (NULL == stellar_txn_context->txn ||
+      0 != memcmp(stellar_txn_context->txn->source_account,
+                  node.public_key + 1,
+                  STELLAR_PUBKEY_RAW_SIZE)) {
+    stellar_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                       ERROR_DATA_FLOW_INVALID_DATA);
+    memzero(seed, sizeof(seed));
+    memzero(&node, sizeof(HDNode));
+    return false;
+  }
+
   // Create signature only (not full envelope)
   int result = stellar_create_signature(
       node.private_key,
