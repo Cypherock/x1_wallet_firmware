@@ -483,8 +483,9 @@ bool reconstruct_sia_seed(const uint8_t *wallet_id,
   clear_wallet_data();
   mnemonic_clear();
 
-  const char *mnemonic =
-      reconstruct_wallet(wallet_id, PASSPHRASE_INPUT, reject_cb);
+  // the Sia seed comes from the mnemonic entropy alone, so a passphrase would
+  // not change the keys; don't ask for one
+  const char *mnemonic = reconstruct_wallet(wallet_id, PIN_INPUT, reject_cb);
 
   if (mnemonic == NULL || !mnemonic_check(mnemonic)) {
     mnemonic_clear();
