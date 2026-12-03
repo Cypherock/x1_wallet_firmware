@@ -137,10 +137,7 @@ static bool validate_leaf(const evm_sign_typed_data_node_t *node) {
       return data_size == node->size && 0 < node->size && 32 >= node->size &&
              is_int_type_name(type_name, "int", node->size);
     case EVM_EIP_712_DATA_TYPE_BOOL:
-      // the host currently sends bool data empty; it is shown and signed as
-      // false (see eip712_bool_value)
-      return 1 == node->size && 1 >= data_size &&
-             (0 == data_size || 1 >= node->data->bytes[0]) &&
+      return 1 == node->size && 1 == data_size && 1 >= node->data->bytes[0] &&
              0 == strcmp(type_name, "bool");
     case EVM_EIP_712_DATA_TYPE_ADDRESS:
       return data_size == node->size && 20 == node->size &&
@@ -191,11 +188,7 @@ static bool validate_node(const evm_sign_typed_data_node_t *node) {
     }
 
     case EVM_EIP_712_DATA_TYPE_ARRAY: {
-      // the host currently sends arrays of primitives (and nested arrays)
-      // without elements; they are hashed as empty arrays as before
-      if (0 == node->children_count) {
-        return NULL != strchr(node->struct_name, '[');
-      }
+      // every element is sent, so what is shown and hashed is the whole array
       char base[EIP712_MAX_TYPE_NAME] = {0};
       bool is_fixed = false;
       uint32_t fixed_len = 0;
