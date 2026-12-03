@@ -15,6 +15,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "core.pb.h"
@@ -32,6 +33,11 @@
 
 #define SESSION_IV_SIZE 16
 #define SESSION_KEY_SIZE 32
+#define SESSION_MAC_SIZE 32
+/// Bytes an encrypted message adds to its plaintext at most: IV, one block
+/// of padding and the MAC
+#define SESSION_ENCRYPTION_OVERHEAD                                            \
+  (SESSION_IV_SIZE + SESSION_IV_SIZE + SESSION_MAC_SIZE)
 
 extern const uint32_t session_key_rotation[1];
 
@@ -80,8 +86,8 @@ typedef struct {
   uint8_t device_id[DEVICE_SERIAL_SIZE];
   uint8_t device_random_priv_key[SESSION_PRIV_KEY_SIZE];
   uint8_t device_random_pub_key[SESSION_PUB_KEY_SIZE];
-  uint8_t session_iv[SESSION_IV_SIZE];
-  uint8_t session_key[SESSION_PRIV_KEY_SIZE];
+  uint8_t session_enc_key[SESSION_KEY_SIZE];
+  uint8_t session_mac_key[SESSION_KEY_SIZE];
   session_state_type_e state;    ///< Indicates session current state.
 } session_private_t;
 #pragma pack(pop)
@@ -111,29 +117,32 @@ session_error_type_e core_session_parse_start_message(
     const core_msg_t *core_msg);
 
 /**
- * @brief Encrypts data using AES-CBC mode.
+ * @brief Encrypts a message for the server, in place.
  *
- * This function encrypts the input data using AES-CBC (Cipher Block Chaining)
- * mode. It operates on the provided data in-place, updating the `InOut_data`
- * buffer with the encrypted result. The function also handles padding and IV
- * (Initialization Vector).
+ * Output: IV (16 random bytes) || AES-256-CBC(PKCS#7 padded data) || MAC,
+ * where MAC = HMAC-SHA256(mac key, "X1 session device to server" || IV ||
+ * ciphertext). The keys are derived when the session starts.
  *
- * @param InOut_data Pointer to the data to be encrypted (input and output).
- * @param len Pointer to the length of the data (input and output).
- * @return The encryption status (success or error code).
+ * @param InOut_data Plaintext in, encrypted message out
+ * @param len Plaintext length in, encrypted length out
+ * @param capacity Size of InOut_data; must hold the plaintext plus
+ * SESSION_ENCRYPTION_OVERHEAD
+ * @return SESSION_ENCRYPTION_OK on success
  */
-session_error_type_e session_aes_encrypt(uint8_t *InOut_data, uint16_t *len);
+session_error_type_e session_aes_encrypt(uint8_t *InOut_data,
+                                         uint16_t *len,
+                                         size_t capacity);
 
 /**
- * @brief Decrypts data using AES-CBC mode.
+ * @brief Authenticates and decrypts a message from the server, in place.
  *
- * This function decrypts the input data using the session key and IV.
+ * The input is IV || ciphertext || MAC as produced by the server with the
+ * label "X1 session server to device". Nothing is decrypted unless the MAC
+ * matches, and the padding must be valid PKCS#7.
  *
- * @param InOut_data Pointer to the input data (encrypted) and output data
- * (decrypted).
- * @param len Pointer to the length of the data (updated with actual decrypted
- * length).
- * @return The session error type indicating the decryption result.
+ * @param InOut_data Encrypted message in, plaintext out
+ * @param len Encrypted length in, plaintext length out
+ * @return SESSION_DECRYPTION_OK on success
  */
 session_error_type_e session_aes_decrypt(uint8_t *InOut_data, uint16_t *len);
 

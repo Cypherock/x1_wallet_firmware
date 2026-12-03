@@ -62,6 +62,7 @@
 #include "flash_api.h"
 #include "nist256p1.h"
 #include "sec_flash.h"
+#include "sha2.h"
 #include "string.h"
 #if USE_SIMULATOR == 0
 #include "stm32l4xx_it.h"
@@ -71,6 +72,11 @@
 #include "device_authentication_api.h"
 
 #define RANDOM_CHALLENGE_SIZE 32
+/// Prefix of the value signed for a device authentication challenge. The
+/// same key signs swap receive addresses (sha256 of the address), so the
+/// challenge is hashed with this prefix: the host can then no longer choose a
+/// challenge whose signature is also a valid address attestation.
+#define DEVICE_AUTH_CHALLENGE_TAG "Cypherock X1 device auth challenge v1"
 
 atecc_data_t atecc_data = {0};
 
@@ -221,8 +227,15 @@ sign_random_challenge(uint8_t *challenge) {
     challenge[i] = challenge[i] ^ firmware_hash[i];
   // keep the challenge to be signed: the slot-overwrite step inside the loop
   // zeroes `challenge`, so each retry must reload it rather than sign zeros.
+  // sign sha256(tag || challenge ^ firmware_hash), never a host chosen value
   uint8_t challenge_to_sign[RANDOM_CHALLENGE_SIZE] = {0};
-  memcpy(challenge_to_sign, challenge, RANDOM_CHALLENGE_SIZE);
+  SHA256_CTX challenge_ctx = {0};
+  sha256_Init(&challenge_ctx);
+  sha256_Update(&challenge_ctx,
+                (const uint8_t *)DEVICE_AUTH_CHALLENGE_TAG,
+                sizeof(DEVICE_AUTH_CHALLENGE_TAG) - 1);
+  sha256_Update(&challenge_ctx, challenge, RANDOM_CHALLENGE_SIZE);
+  sha256_Final(&challenge_ctx, challenge_to_sign);
 
   // Local attempt counter: the self-verify below (ecdsa_verify_digest) draws
   // randomness, which must not be able to reset the loop bound.
