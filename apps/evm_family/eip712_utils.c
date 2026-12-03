@@ -71,6 +71,15 @@ static void twos_complement_of_byte_array(uint8_t *arr, size_t size) {
   }
 }
 
+/**
+ * eip712_validate_typed_data checks int/uint nodes before display; this
+ * repeats the bound locally so the copies below can never overrun.
+ */
+static bool is_displayable_integer(const evm_sign_typed_data_node_t *node) {
+  return 1 <= node->size && 32 >= node->size && NULL != node->data &&
+         node->data->size >= node->size;
+}
+
 void fill_string_with_data(const evm_sign_typed_data_node_t *data_node,
                            char *output,
                            const size_t output_size) {
@@ -83,6 +92,11 @@ void fill_string_with_data(const evm_sign_typed_data_node_t *data_node,
           buffer, sizeof(buffer), "Contains %ld elements", data_node->size);
       break;
     case EVM_EIP_712_DATA_TYPE_UINT: {
+      if (!is_displayable_integer(data_node)) {
+        ASSERT(false);
+        snprintf(buffer, sizeof(buffer), "Invalid");
+        break;
+      }
       char hex_string[65] = {0};
       byte_array_to_hex_string(data_node->data->bytes,
                                data_node->size,
@@ -94,6 +108,11 @@ void fill_string_with_data(const evm_sign_typed_data_node_t *data_node,
       ASSERT(converted);
     } break;
     case EVM_EIP_712_DATA_TYPE_INT: {
+      if (!is_displayable_integer(data_node)) {
+        ASSERT(false);
+        snprintf(buffer, sizeof(buffer), "Invalid");
+        break;
+      }
       char hex_string[65] = {0};
       uint8_t array[32] = {0};
       uint8_t offset = 0;
