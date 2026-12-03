@@ -19,8 +19,6 @@
 /// Longest accepted type name (struct names, "uint256", "Order[10]", ...)
 #define EIP712_MAX_TYPE_NAME 128
 #define EIP712_DOMAIN_TYPE "EIP712Domain"
-/// marks a dependency list whose definitions are not all in the payload
-#define EIP712_DEPS_UNKNOWN SIZE_MAX
 
 typedef struct {
   const evm_sign_typed_data_node_t *types[EIP712_MAX_STRUCT_TYPES];
@@ -266,6 +264,53 @@ static bool collect_types(const evm_sign_typed_data_node_t *node,
   return true;
 }
 
+/**
+ * A struct type definition sent without an instance: a STRUCT node with one
+ * child per field, carrying only the field name and type.
+ */
+static bool validate_type_definition(const evm_sign_typed_data_node_t *def) {
+  if (EVM_EIP_712_DATA_TYPE_STRUCT != def->type || NULL == def->struct_name ||
+      EIP712_MAX_TYPE_NAME <= strnlen(def->struct_name, EIP712_MAX_TYPE_NAME) ||
+      is_primitive_type_name(def->struct_name) ||
+      NULL != strchr(def->struct_name, '[') || NULL != def->data ||
+      def->size != def->children_count) {
+    return false;
+  }
+  for (pb_size_t i = 0; i < def->children_count; i++) {
+    const evm_sign_typed_data_node_t *field = &def->children[i];
+    if (NULL == field->name || NULL == field->struct_name ||
+        EIP712_MAX_TYPE_NAME <=
+            strnlen(field->struct_name, EIP712_MAX_TYPE_NAME) ||
+        NULL != field->data || 0 != field->children_count) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// Adds definitions sent without an instance; each must match any instance
+static bool collect_type_definitions(
+    const evm_sign_typed_data_struct_t *typed_data,
+    eip712_registry_t *registry) {
+  for (pb_size_t i = 0; i < typed_data->types_count; i++) {
+    const evm_sign_typed_data_node_t *def = &typed_data->types[i];
+    if (!validate_type_definition(def)) {
+      return false;
+    }
+    const evm_sign_typed_data_node_t *known =
+        find_type(registry, def->struct_name);
+    if (NULL == known) {
+      if (EIP712_MAX_STRUCT_TYPES <= registry->count) {
+        return false;
+      }
+      registry->types[registry->count++] = def;
+    } else if (!same_definition(known, def)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 static bool is_listed(const char **list, size_t count, const char *name) {
   for (size_t i = 0; i < count; i++) {
     if (0 == strcmp(list[i], name)) {
@@ -297,10 +342,9 @@ static bool collect_dependencies(const eip712_registry_t *registry,
       }
       const evm_sign_typed_data_node_t *dep = find_type(registry, base);
       if (NULL == dep) {
-        // only referenced through an empty array: the payload carries no
-        // definition to compute the type hash from
-        *deps_count = EIP712_DEPS_UNKNOWN;
-        return true;
+        // without a definition the type hash can not be computed, and a host
+        // type hash could describe another struct than the one shown
+        return false;
       }
       if (EIP712_MAX_STRUCT_TYPES <= *deps_count) {
         return false;
@@ -337,11 +381,6 @@ static bool check_type_hash(const eip712_registry_t *registry,
   size_t deps_count = 0;
   if (!collect_dependencies(registry, node, deps, &deps_count)) {
     return false;
-  }
-  if (EIP712_DEPS_UNKNOWN == deps_count) {
-    // TODO: requires the host to send every struct definition; until then the
-    // host's type hash is used for such structs
-    return true;
   }
 
   // dependencies are sorted by name after the primary type
@@ -418,6 +457,7 @@ bool eip712_validate_typed_data(
   }
   bool result = collect_types(domain, registry) &&
                 (!message_hashed || collect_types(message, registry)) &&
+                collect_type_definitions(typed_data, registry) &&
                 check_type_hashes(registry, domain) &&
                 (!message_hashed || check_type_hashes(registry, message));
   free(registry);
