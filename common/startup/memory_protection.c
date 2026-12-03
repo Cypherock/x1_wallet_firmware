@@ -1,7 +1,7 @@
 /**
  * @file    memory_protection.c
  * @author  Cypherock X1 Team
- * @brief   Stack protector canary
+ * @brief   Stack protector canary and MPU configuration
  * @copyright Copyright (c) 2026 HODL TECH PTE LTD
  * <br/> You may obtain a copy of license at <a href="https://mitcc.org/"
  *target=_blank>https://mitcc.org/</a>
@@ -132,7 +132,41 @@ NO_STACK_PROTECTOR void stack_guard_init(void) {
   }
   __stack_chk_guard = guard;
 }
+
+void mpu_init(void) {
+  MPU_Region_InitTypeDef region = {0};
+
+  HAL_MPU_Disable();
+
+  // SRAM1 (96K) and the SRAM2 alias right after it, as one 128K region
+  region.Enable = MPU_REGION_ENABLE;
+  region.Number = MPU_REGION_NUMBER0;
+  region.BaseAddress = SRAM1_BASE;
+  region.Size = MPU_REGION_SIZE_128KB;
+  region.SubRegionDisable = 0x00;
+  region.TypeExtField = MPU_TEX_LEVEL0;
+  region.AccessPermission = MPU_REGION_FULL_ACCESS;
+  region.DisableExec = MPU_INSTRUCTION_ACCESS_DISABLE;
+  region.IsShareable = MPU_ACCESS_NOT_SHAREABLE;
+  region.IsCacheable = MPU_ACCESS_CACHEABLE;
+  region.IsBufferable = MPU_ACCESS_BUFFERABLE;
+  HAL_MPU_ConfigRegion(&region);
+
+  // SRAM2 (32K) at its own address
+  region.Number = MPU_REGION_NUMBER1;
+  region.BaseAddress = SRAM2_BASE;
+  region.Size = MPU_REGION_SIZE_32KB;
+  HAL_MPU_ConfigRegion(&region);
+
+  // MemManage reports violations itself instead of escalating to HardFault
+  SCB->SHCSR |= SCB_SHCSR_MEMFAULTENA_Msk;
+  // every address not covered above keeps the default memory map
+  HAL_MPU_Enable(MPU_PRIVILEGED_DEFAULT);
+}
 #else
 void stack_guard_init(void) {
+}
+
+void mpu_init(void) {
 }
 #endif /* USE_SIMULATOR == 0 */

@@ -1,7 +1,7 @@
 /**
  * @file    memory_protection.h
  * @author  Cypherock X1 Team
- * @brief   Stack protector canary
+ * @brief   Stack protector canary and MPU configuration
  * @copyright Copyright (c) 2026 HODL TECH PTE LTD
  * <br/> You may obtain a copy of license at <a href="https://mitcc.org/"
  * target=_blank>https://mitcc.org/</a>
@@ -33,6 +33,14 @@
 /*****************************************************************************
  * GLOBAL FUNCTION PROTOTYPES
  *****************************************************************************/
+
+/**
+ * @brief Marks SRAM1 and SRAM2 as never executable. Code only runs from flash,
+ * so a corrupted return address or function pointer can not run data written
+ * by the host. Any other address keeps the default memory map. A violation
+ * raises a MemManage fault, which is logged and resets the device.
+ */
+void mpu_init(void);
 
 /**
  * @brief Replaces the build-time stack canary with a random one from the

@@ -135,6 +135,7 @@ static void memory_monitor(lv_task_t *param);
  */
 
 int main(void) {
+  mpu_init();
 #ifdef DEV_BUILD
   ekp_queue_init();
 #endif
