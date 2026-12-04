@@ -389,15 +389,33 @@ static bool fetch_transaction_meta(canton_query_t *query) {
                       ERROR_DATA_FLOW_INVALID_DATA);
     return false;
   }
+  // Capped at 200 to match the nodes_count limit above
+  if (node_seeds_count > 200) {
+    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+
+  // every node must be reachable from a root. Each transaction we sign comes
+  // from a single command, so it has exactly one root: the action shown to
+  // the user. Any further root would be signed without being shown.
+  uint32_t roots_count = query->sign_txn.txn_meta.roots_count;
+  if (nodes_count == 0 || roots_count != 1) {
+    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
 
   // we now know the number of node seeds and nodes
-  // allocate memory for node seeds and node hashes in canton_txn_context
+  // allocate memory for node seeds and node hashes in canton_txn_context;
+  // zeroed so that no entry ever holds stale heap data
   canton_txn_context->unsigned_txn.txn_node_seeds =
-      (canton_node_seed_t *)malloc(sizeof(canton_node_seed_t) *
-                                   node_seeds_count);
+      (canton_node_seed_t *)calloc(node_seeds_count ? node_seeds_count : 1,
+                                   sizeof(canton_node_seed_t));
   canton_txn_context->unsigned_txn.txn_node_hashes =
-      (canton_txn_node_hash_t *)malloc(sizeof(canton_txn_node_hash_t) *
-                                       nodes_count);
+      (canton_txn_node_hash_t *)calloc(nodes_count,
+                                       sizeof(canton_txn_node_hash_t));
+  canton_txn_context->unsigned_txn.txn_node_hashes_count = 0;
 
   if (canton_txn_context->unsigned_txn.txn_node_seeds == NULL ||
       canton_txn_context->unsigned_txn.txn_node_hashes == NULL) {
@@ -680,6 +698,11 @@ static void get_expiry_display(uint64_t expiry_time,
   diff %= hours_factor;
   mins = diff / mins_factor;
 
+  if (0 == days && 0 == hours && 0 == mins) {
+    // nothing would be shown for an expiry under a minute
+    strcat(expiry_display, "less than 1 min");
+    return;
+  }
   if (days > 0) {
     char display[30] = {'\0'};
     snprintf(display, sizeof(display), UI_TEXT_DAYS, days);
@@ -789,6 +812,16 @@ static bool get_user_verification(void) {
                                             CANTON_PARTY_ID_STR_SIZE_MAX)) {
       return false;
     }
+  }
+
+  // a preapproval or merge delegation is only granted to Cypherock's provider
+  // party, else a host could make another party the user's delegate
+  if ((txn_type == CANTON_TXN_TYPE_PREAPPROVAL ||
+       txn_type == CANTON_TXN_TYPE_MERGE_DELEGATION_PROPOSAL) &&
+      !canton_is_cypherock_provider_party(display_info->provider_party_id)) {
+    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
   }
 
   canton_instrument_data_t instrument_data = {0};
@@ -902,9 +935,22 @@ static bool get_user_verification(void) {
     }
   }
 
+  // verify memo: it is signed and exchanges use it to attribute deposits
+  if (display_info->has_memo &&
+      !core_scroll_page(
+          UI_TEXT_MEMO, display_info->memo_display, canton_send_error)) {
+    return false;
+  }
+
   // verify expiry
   if (txn_type == CANTON_TXN_TYPE_TRANSFER && display_info->start_time != 0 &&
       display_info->expiry_time != 0) {
+    // an expiry before the start would wrap around to a huge duration
+    if (display_info->expiry_time < display_info->start_time) {
+      canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                        ERROR_DATA_FLOW_INVALID_DATA);
+      return false;
+    }
     char expiry_display[100] = {'\0'};
     get_expiry_display(
         display_info->expiry_time, display_info->start_time, expiry_display);
@@ -934,11 +980,18 @@ static bool sign_txn(canton_sig_t *sig) {
   sha256_Raw(canton_txn_context->encoded_txn, ENCODED_TXN_LENGTH, digest);
 
   HDNode hdnode = {0};
-  derive_hdnode_from_path(canton_txn_context->init_info.derivation_path,
-                          canton_txn_context->init_info.derivation_path_count,
-                          ED25519_NAME,
-                          seed,
-                          &hdnode);
+  if (!derive_hdnode_from_path(
+          canton_txn_context->init_info.derivation_path,
+          canton_txn_context->init_info.derivation_path_count,
+          ED25519_NAME,
+          seed,
+          &hdnode)) {
+    canton_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    memzero(digest, sizeof(digest));
+    memzero(seed, sizeof(seed));
+    memzero(&hdnode, sizeof(hdnode));
+    return false;
+  }
 
   // match partyId(derivied from public key) with the partyId in the transfer
   // pre-approval transaction
@@ -959,17 +1012,21 @@ static bool sign_txn(canton_sig_t *sig) {
     }
   }
 
-  ed25519_sign(digest,
-               SHA256_DIGEST_LENGTH,
-               hdnode.private_key,
-               hdnode.public_key + 1,
-               sig->signature);
+  // the signature is verified before release (Ed25519 is deterministic)
+  bool status = ed25519_sign_checked(digest,
+                                     SHA256_DIGEST_LENGTH,
+                                     hdnode.private_key,
+                                     hdnode.public_key + 1,
+                                     sig->signature);
 
   memzero(digest, sizeof(digest));
   memzero(seed, sizeof(seed));
   memzero(&hdnode, sizeof(hdnode));
 
-  return true;
+  if (!status) {
+    canton_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+  }
+  return status;
 }
 
 static bool send_signature(canton_query_t *query, const canton_sig_t *sig) {
@@ -994,6 +1051,10 @@ static bool send_signature(canton_query_t *query, const canton_sig_t *sig) {
 void canton_sign_transaction(canton_query_t *query) {
   canton_txn_context =
       (canton_txn_context_t *)malloc(sizeof(canton_txn_context_t));
+  if (NULL == canton_txn_context) {
+    canton_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return;
+  }
   memzero(canton_txn_context, sizeof(canton_txn_context_t));
   canton_txn_context->unsigned_txn.txn_display_info.txn_type =
       CANTON_TXN_TYPE_UNRECOGNIZED;

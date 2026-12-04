@@ -473,9 +473,9 @@ static bool decode_inheritance_plain_data(
 }
 
 // TODO: Make chunking logic generic to be used by any flow
-static bool inheritance_get_plain_data(inheritance_query_t *query) {
-  SET_FLOW_TAG(ENCRYPTION_PLAIN_DATA_GET_FLOW);
-  uint8_t encoded_data[INHERITANCE_PACKET_MAX_SIZE] = {0};
+static bool inheritance_receive_plain_data(
+    inheritance_query_t *query,
+    uint8_t encoded_data[INHERITANCE_PACKET_MAX_SIZE]) {
   inheritance_result_t response =
       init_inheritance_result(INHERITANCE_RESULT_ENCRYPT_TAG);
   const inheritance_encrypt_data_with_pin_plain_data_t *plain_data =
@@ -484,6 +484,7 @@ static bool inheritance_get_plain_data(inheritance_query_t *query) {
   const common_chunk_payload_chunk_t *chunk = &(payload->chunk);
   uint32_t total_size = 0;
   uint32_t size = 0;
+  uint32_t chunk_index = 0;
   while (1) {
     // req plain data chunk from host
     if (!inheritance_get_query(query, INHERITANCE_QUERY_ENCRYPT_TAG) ||
@@ -491,19 +492,27 @@ static bool inheritance_get_plain_data(inheritance_query_t *query) {
             query, INHERITANCE_ENCRYPT_DATA_WITH_PIN_REQUEST_PLAIN_DATA_TAG)) {
       return false;
     }
-    if (size == 0) {
+    // chunks must arrive in order, fit the buffer and add up to the size
+    // announced with the first one (its size plus the remaining size)
+    if (false == query->encrypt.plain_data.has_chunk_payload ||
+        payload->chunk_index != chunk_index ||
+        payload->chunk_index >= payload->total_chunks ||
+        payload->remaining_size > INHERITANCE_PACKET_MAX_SIZE ||
+        size + chunk->size > INHERITANCE_PACKET_MAX_SIZE) {
+      SET_ERROR_TYPE(ENCRYPTION_CHUNK_DATA_INVALID_ERROR);
+      return false;
+    }
+    if (0 == chunk_index) {
       total_size = chunk->size + payload->remaining_size;
     }
-
-    if (false == query->encrypt.plain_data.has_chunk_payload ||
-        payload->chunk_index >= payload->total_chunks ||
-        size + chunk->size > INHERITANCE_PACKET_MAX_SIZE) {
+    if (size + chunk->size + payload->remaining_size != total_size) {
       SET_ERROR_TYPE(ENCRYPTION_CHUNK_DATA_INVALID_ERROR);
       return false;
     }
 
     memcpy(encoded_data + size, chunk->bytes, chunk->size);
     size += chunk->size;
+    chunk_index++;
 
     // Send chunk ack to host
     response.encrypt.which_response =
@@ -518,12 +527,26 @@ static bool inheritance_get_plain_data(inheritance_query_t *query) {
       break;
     }
   }
+  // decode only what was received, never the size claimed by the host
+  if (size != total_size) {
+    SET_ERROR_TYPE(ENCRYPTION_CHUNK_DATA_INVALID_ERROR);
+    return false;
+  }
   if (!decode_inheritance_plain_data(
-          encoded_data, total_size, &encryption_context->plain_data)) {
+          encoded_data, size, &encryption_context->plain_data)) {
     return false;
   }
 
   return true;
+}
+
+static bool inheritance_get_plain_data(inheritance_query_t *query) {
+  SET_FLOW_TAG(ENCRYPTION_PLAIN_DATA_GET_FLOW);
+  uint8_t encoded_data[INHERITANCE_PACKET_MAX_SIZE] = {0};
+  bool status = inheritance_receive_plain_data(query, encoded_data);
+  // the buffer holds the plaintext inheritance messages
+  memzero(encoded_data, sizeof(encoded_data));
+  return status;
 }
 
 STATIC bool inheritance_encryption_get_user_verification(void) {
@@ -533,10 +556,21 @@ STATIC bool inheritance_encryption_get_user_verification(void) {
         &encryption_context->plain_data.data[i];
 
     if (data->has_is_verified_on_device && data->is_verified_on_device) {
-      if (!core_scroll_non_sticky_heading_page(
-              UI_TEXT_VERIFY_MESSAGE,
-              (const char *)&data->message.bytes,
-              inheritance_send_error)) {
+      // the message is stored with its full length; a NUL would hide the rest
+      // of it from the user, so such a message is rejected
+      if (data->message.size > sizeof(data->message.bytes) ||
+          NULL != memchr(data->message.bytes, '\0', data->message.size)) {
+        // the error is sent to the host by encryption_handle_errors()
+        SET_ERROR_TYPE(ENCRYPTION_INVALID_DATA_ERROR);
+        return false;
+      }
+      // a full-size message has no terminator; show a terminated copy
+      char message[sizeof(data->message.bytes) + 1] = {0};
+      memcpy(message, data->message.bytes, data->message.size);
+      bool verified = core_scroll_non_sticky_heading_page(
+          UI_TEXT_VERIFY_MESSAGE, message, inheritance_send_error);
+      memzero(message, sizeof(message));
+      if (!verified) {
         SET_ERROR_TYPE(ENCRYPTION_VERIFICATION_FAIL_ERROR);
         return false;
       }

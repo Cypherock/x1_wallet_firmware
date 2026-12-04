@@ -62,6 +62,8 @@
  * INCLUDES
  *****************************************************************************/
 
+#include <string.h>
+
 #include "bignum.h"
 #include "composable_app_queue.h"
 #include "ecdsa.h"
@@ -224,6 +226,20 @@ static starknet_txn_context_t *starknet_txn_context = NULL;
 
 static bool use_signature_verification = false;
 
+// See example in:
+// https://github.com/amanusk/starknet-selector-decoder/blob/main/README.md
+static const uint8_t STARKNET_TRANSFER_SELECTOR[STARKNET_BIGNUM_SIZE] = {
+    0x00, 0x83, 0xaf, 0xd3, 0xf4, 0xca, 0xed, 0xc6, 0xee, 0xbf, 0x44,
+    0x24, 0x6f, 0xe5, 0x4e, 0x38, 0xc9, 0x5e, 0x31, 0x79, 0xa5, 0xec,
+    0x9e, 0xa8, 0x17, 0x40, 0xec, 0xa5, 0xb4, 0x82, 0xd1, 0x2e};
+
+// See:
+// https://github.com/Cypherock/cypherock-cysync/blob/develop/packages/coin-support-starknet/src/constants.ts;
+static const uint8_t STARKNET_STRK_TOKEN_CONTRACT[STARKNET_BIGNUM_SIZE] = {
+    0x04, 0x71, 0x8f, 0x5a, 0x0f, 0xc3, 0x4c, 0xc1, 0xaf, 0x16, 0xa1,
+    0xcd, 0xee, 0x98, 0xff, 0xb2, 0x0c, 0x31, 0xf5, 0xcd, 0x61, 0xd6,
+    0xab, 0x07, 0x20, 0x18, 0x58, 0xf4, 0x28, 0x7c, 0x93, 0x8d};
+
 /*****************************************************************************
  * GLOBAL VARIABLES
  *****************************************************************************/
@@ -306,8 +322,75 @@ static bool handle_initiate_query(const starknet_query_t *query) {
   return true;
 }
 
+static bool fits_in_bytes(const uint8_t *bytes,
+                          pb_size_t size,
+                          pb_size_t max_bytes) {
+  // ignore leading zero bytes
+  for (pb_size_t i = 0; i + max_bytes < size; i++) {
+    if (0 != bytes[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool is_gas_amount_valid(const starknet_gas_amount_t *gas) {
+  // max_amount is a u64 and max_price_per_unit a u128 when packed for hashing
+  return fits_in_bytes(gas->max_amount.bytes, gas->max_amount.size, 8) &&
+         fits_in_bytes(
+             gas->max_price_per_unit.bytes, gas->max_price_per_unit.size, 16);
+}
+
+static bool is_resource_bounds_valid(const starknet_resource_bounds_t *bounds) {
+  return is_gas_amount_valid(&bounds->level_1) &&
+         is_gas_amount_valid(&bounds->level_2);
+}
+
+static bool is_felt_in_field(const uint8_t *bytes, pb_size_t size) {
+  // p = 2^251 + 17 * 2^192 + 1, big-endian
+  static const uint8_t field_prime[STARKNET_BIGNUM_SIZE] = {
+      0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01};
+  if (STARKNET_BIGNUM_SIZE < size) {
+    return false;
+  }
+  uint8_t padded[STARKNET_BIGNUM_SIZE] = {0};
+  memcpy(padded + (STARKNET_BIGNUM_SIZE - size), bytes, size);
+  return 0 > memcmp(padded, field_prime, STARKNET_BIGNUM_SIZE);
+}
+
+static bool is_call_data_in_field(const starknet_compiled_call_data_t *data) {
+  for (pb_size_t i = 0; i < data->value_count; i++) {
+    if (!is_felt_in_field(data->value[i].bytes, data->value[i].size)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The hash reduces every felt modulo p, so a value >= p signs the same hash as
+ * value - p: the device would show one value while the signature also
+ * authorises another. Starknet felts are always below p, so such values are
+ * rejected.
+ */
+static bool is_invoke_txn_in_field(const starknet_sign_txn_invoke_txn_t *txn) {
+  return is_felt_in_field(txn->sender_address, STARKNET_BIGNUM_SIZE) &&
+         is_call_data_in_field(&txn->calldata);
+}
+
+static bool is_deploy_txn_in_field(
+    const starknet_sign_txn_deploy_account_txn_t *txn) {
+  return is_felt_in_field(txn->contract_address, STARKNET_BIGNUM_SIZE) &&
+         is_felt_in_field(txn->class_hash, STARKNET_BIGNUM_SIZE) &&
+         is_felt_in_field(txn->salt, STARKNET_BIGNUM_SIZE) &&
+         is_call_data_in_field(&txn->constructor_call_data);
+}
+
 static bool fetch_valid_input(starknet_query_t *query) {
-  if (!starknet_get_query(query, STARKNET_QUERY_SIGN_TXN_TAG) &&
+  // both the query and the request inside it must be the expected ones
+  if (!starknet_get_query(query, STARKNET_QUERY_SIGN_TXN_TAG) ||
       !check_which_request(query, STARKNET_SIGN_TXN_REQUEST_TXN_TAG)) {
     return false;
   }
@@ -317,10 +400,24 @@ static bool fetch_valid_input(starknet_query_t *query) {
   switch (starknet_txn_context->which_type) {
     case STARKNET_SIGN_TXN_UNSIGNED_TXN_INVOKE_TXN_TAG: {
       starknet_txn_context->invoke_txn = &query->sign_txn.txn.invoke_txn;
+      if (!is_resource_bounds_valid(
+              &starknet_txn_context->invoke_txn->resource_bound) ||
+          !is_invoke_txn_in_field(starknet_txn_context->invoke_txn)) {
+        starknet_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                            ERROR_DATA_FLOW_INVALID_DATA);
+        return false;
+      }
     } break;
 
     case STARKNET_SIGN_TXN_UNSIGNED_TXN_DEPLOY_TXN_TAG: {
       starknet_txn_context->deploy_txn = &query->sign_txn.txn.deploy_txn;
+      if (!is_resource_bounds_valid(
+              &starknet_txn_context->deploy_txn->resource_bounds) ||
+          !is_deploy_txn_in_field(starknet_txn_context->deploy_txn)) {
+        starknet_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                            ERROR_DATA_FLOW_INVALID_DATA);
+        return false;
+      }
     } break;
 
     default: {
@@ -410,9 +507,72 @@ static void starknet_get_max_fee(const uint8_t *max_amount_bytes,
   mpz_clear(unit_price);
 }
 
+/// Checks that a big-endian felt equals a small value
+static bool is_felt_value(const uint8_t *bytes, uint32_t size, uint8_t value) {
+  if (0 == size || size > STARKNET_BIGNUM_SIZE) {
+    return false;
+  }
+  for (uint32_t i = 0; i + 1 < size; i++) {
+    if (0 != bytes[i]) {
+      return false;
+    }
+  }
+  return value == bytes[size - 1];
+}
+
 static bool get_invoke_txn_user_verification() {
   // verify address
   char address[100] = "0x";
+  // exactly one call with 3 calldata items:
+  // [call count = 1, to, selector, calldata length = 3, recipient, low, high]
+  // so no other call can be appended that is signed but not shown
+  const starknet_compiled_call_data_t *calldata =
+      &starknet_txn_context->invoke_txn->calldata;
+  if (7 != calldata->value_count ||
+      !is_felt_value(calldata->value[0].bytes, calldata->value[0].size, 1) ||
+      !is_felt_value(calldata->value[3].bytes, calldata->value[3].size, 3)) {
+    return false;
+  }
+  {
+    const uint32_t tgt_size =
+        starknet_txn_context->invoke_txn->calldata.value[1].size;
+    if (tgt_size != STARKNET_BIGNUM_SIZE) {
+      return false;
+    }
+    uint8_t tgt_padded[STARKNET_BIGNUM_SIZE] = {0};
+    memcpy(tgt_padded,
+           starknet_txn_context->invoke_txn->calldata.value[1].bytes,
+           tgt_size);
+    if (memcmp(tgt_padded,
+               STARKNET_STRK_TOKEN_CONTRACT,
+               STARKNET_BIGNUM_SIZE) != 0) {
+      return false;
+    }
+  }
+  // enforce the invoked selector == transfer().
+  {
+    const uint32_t sel_size =
+        starknet_txn_context->invoke_txn->calldata.value[2].size;
+    if (sel_size > STARKNET_BIGNUM_SIZE) {
+      return false;
+    }
+    uint8_t sel_padded[STARKNET_BIGNUM_SIZE] = {0};
+    memcpy(sel_padded + (STARKNET_BIGNUM_SIZE - sel_size),
+           starknet_txn_context->invoke_txn->calldata.value[2].bytes,
+           sel_size);
+    if (memcmp(sel_padded, STARKNET_TRANSFER_SELECTOR, STARKNET_BIGNUM_SIZE) !=
+        0) {
+      return false;
+    }
+  }
+  // high word must be 0, else actual amount >> shown amount.
+  for (uint32_t k = 0;
+       k < starknet_txn_context->invoke_txn->calldata.value[6].size;
+       k++) {
+    if (starknet_txn_context->invoke_txn->calldata.value[6].bytes[k] != 0) {
+      return false;
+    }
+  }
   if (starknet_txn_context->invoke_txn->calldata.value[4].size !=
       STARKNET_BIGNUM_SIZE) {
     return false;
@@ -472,7 +632,31 @@ static bool get_invoke_txn_user_verification() {
   memzero(display, sizeof(display));
   snprintf(display,
            sizeof(display),
-           "Verify Max Fee\n%s\n%s",
+           "Verify L1 Max Fee\n%s\n%s",
+           amount_str,
+           starknet_app.lunit1_name);
+
+  if (!core_confirmation(display, starknet_send_error)) {
+    return false;
+  }
+
+  memzero(amount_str, sizeof(amount_str));
+  uint8_t l2_max_fee[STARKNET_BIGNUM_SIZE] = {0};
+  starknet_get_max_fee(
+      starknet_txn_context->invoke_txn->resource_bound.level_2.max_amount.bytes,
+      starknet_txn_context->invoke_txn->resource_bound.level_2.max_amount.size,
+      starknet_txn_context->invoke_txn->resource_bound.level_2
+          .max_price_per_unit.bytes,
+      starknet_txn_context->invoke_txn->resource_bound.level_2
+          .max_price_per_unit.size,
+      l2_max_fee);
+  stark_amount_get_decimal_str(
+      l2_max_fee, STARKNET_BIGNUM_SIZE, amount_str, sizeof(amount_str));
+
+  memzero(display, sizeof(display));
+  snprintf(display,
+           sizeof(display),
+           "Verify L2 Max Fee\n%s\n%s",
            amount_str,
            starknet_app.lunit1_name);
 
@@ -516,7 +700,33 @@ static bool get_deploy_txn_user_verification() {
   char display[200] = {'\0'};
   snprintf(display,
            sizeof(display),
-           "Verify Max Fee\n%s\n%s",
+           "Verify L1 Max Fee\n%s\n%s",
+           amount_str,
+           starknet_app.lunit1_name);
+
+  if (!core_confirmation(display, starknet_send_error)) {
+    return false;
+  }
+
+  // L2 bounds are signed as well, so their max fee is shown too
+  memzero(amount_str, sizeof(amount_str));
+  uint8_t l2_max_fee[STARKNET_BIGNUM_SIZE] = {0};
+  starknet_get_max_fee(
+      starknet_txn_context->deploy_txn->resource_bounds.level_2.max_amount
+          .bytes,
+      starknet_txn_context->deploy_txn->resource_bounds.level_2.max_amount.size,
+      starknet_txn_context->deploy_txn->resource_bounds.level_2
+          .max_price_per_unit.bytes,
+      starknet_txn_context->deploy_txn->resource_bounds.level_2
+          .max_price_per_unit.size,
+      l2_max_fee);
+  stark_amount_get_decimal_str(
+      l2_max_fee, STARKNET_BIGNUM_SIZE, amount_str, sizeof(amount_str));
+
+  memzero(display, sizeof(display));
+  snprintf(display,
+           sizeof(display),
+           "Verify L2 Max Fee\n%s\n%s",
            amount_str,
            starknet_app.lunit1_name);
 
@@ -537,6 +747,12 @@ static bool get_user_verification(void) {
     } break;
 
     case STARKNET_SIGN_TXN_UNSIGNED_TXN_DEPLOY_TXN_TAG: {
+      // a deploy has no recipient to check against the swap signature
+      if (use_signature_verification) {
+        starknet_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                            ERROR_DATA_FLOW_INVALID_DATA);
+        break;
+      }
       user_verified = get_deploy_txn_user_verification();
 
     } break;
@@ -561,14 +777,31 @@ static bool sign_txn(uint8_t *signature_buffer) {
   set_app_flow_status(STARKNET_SIGN_TXN_STATUS_SEED_GENERATED);
 
   uint8_t stark_key[STARKNET_BIGNUM_SIZE] = {0};
-  if (starknet_derive_key_from_seed(
-          seed,
-          starknet_txn_context->init_info.derivation_path,
-          starknet_txn_context->init_info.derivation_path_count,
-          stark_key,
-          NULL)) {
-  } else {
-    starknet_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+  uint8_t stark_pub_key[STARKNET_PUB_KEY_SIZE] = {0};
+  bool key_derived = starknet_derive_key_from_seed(
+      seed,
+      starknet_txn_context->init_info.derivation_path,
+      starknet_txn_context->init_info.derivation_path_count,
+      stark_key,
+      stark_pub_key);
+  memzero(seed, sizeof(seed));
+  if (!key_derived) {
+    // the error was already sent by the derivation; do not sign with an
+    // all-zero key
+    memzero(stark_key, sizeof(stark_key));
+    return false;
+  }
+
+  // a deployment must be of the user's own account, the one the receive flow
+  // shows for this key
+  if (STARKNET_SIGN_TXN_UNSIGNED_TXN_DEPLOY_TXN_TAG ==
+          starknet_txn_context->which_type &&
+      !starknet_is_own_argent_address(
+          stark_pub_key, starknet_txn_context->deploy_txn->contract_address)) {
+    memzero(stark_key, sizeof(stark_key));
+    starknet_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                        ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
   }
 
   // calculate txn hash
@@ -591,14 +824,14 @@ static bool sign_txn(uint8_t *signature_buffer) {
   felt_t_to_hex(hash_felt, hash);
 
   // generate signature
-  if (starknet_sign_digest(stark_curve, stark_key, hash, signature_buffer) !=
-      0) {
+  int sign_status =
+      starknet_sign_digest(stark_curve, stark_key, hash, signature_buffer);
+  memzero(stark_key, sizeof(stark_key));
+  if (0 != sign_status) {
+    memzero(signature_buffer, 64);
     starknet_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
     return false;
   }
-
-  memzero(seed, sizeof(seed));
-  memzero(stark_key, sizeof(stark_key));
 
   return true;
 }
@@ -627,6 +860,11 @@ void starknet_sign_transaction(starknet_query_t *query) {
   starknet_init();
   starknet_txn_context =
       (starknet_txn_context_t *)malloc(sizeof(starknet_txn_context_t));
+  if (NULL == starknet_txn_context) {
+    stark_clear();
+    starknet_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return;
+  }
   memzero(starknet_txn_context, sizeof(starknet_txn_context_t));
 
   uint8_t signature[64] = {0};

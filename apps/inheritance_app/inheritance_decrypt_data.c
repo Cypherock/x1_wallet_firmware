@@ -413,6 +413,7 @@ static bool inheritance_get_encrypted_data(inheritance_query_t *query) {
   const common_chunk_payload_chunk_t *chunk = &(payload->chunk);
   uint32_t total_size = 0;
   uint32_t size = 0;
+  uint32_t chunk_index = 0;
   while (1) {
     // req plain data chunk from host
     if (!inheritance_get_query(query, INHERITANCE_QUERY_DECRYPT_TAG)) {
@@ -424,19 +425,27 @@ static bool inheritance_get_encrypted_data(inheritance_query_t *query) {
             INHERITANCE_DECRYPT_DATA_WITH_PIN_REQUEST_ENCRYPTED_DATA_TAG)) {
       return false;
     }
-    if (size == 0) {
+    // chunks must arrive in order, fit the buffer and add up to the size
+    // announced with the first one (its size plus the remaining size)
+    if (false == query->decrypt.encrypted_data.has_chunk_payload ||
+        payload->chunk_index != chunk_index ||
+        payload->chunk_index >= payload->total_chunks ||
+        payload->remaining_size > INHERITANCE_PACKET_MAX_SIZE ||
+        size + chunk->size > INHERITANCE_PACKET_MAX_SIZE) {
+      SET_ERROR_TYPE(DECRYPTION_CHUNK_DATA_INVALID_ERROR);
+      return false;
+    }
+    if (0 == chunk_index) {
       total_size = chunk->size + payload->remaining_size;
     }
-
-    if (false == query->decrypt.encrypted_data.has_chunk_payload ||
-        payload->chunk_index >= payload->total_chunks ||
-        size + chunk->size > INHERITANCE_PACKET_MAX_SIZE) {
+    if (size + chunk->size + payload->remaining_size != total_size) {
       SET_ERROR_TYPE(DECRYPTION_CHUNK_DATA_INVALID_ERROR);
       return false;
     }
 
     memcpy(encoded_data + size, chunk->bytes, chunk->size);
     size += chunk->size;
+    chunk_index++;
 
     // Send chunk ack to host
     response.decrypt.which_response =
@@ -451,8 +460,13 @@ static bool inheritance_get_encrypted_data(inheritance_query_t *query) {
       break;
     }
   }
+  // decode only what was received, never the size claimed by the host
+  if (size != total_size) {
+    SET_ERROR_TYPE(DECRYPTION_CHUNK_DATA_INVALID_ERROR);
+    return false;
+  }
   if (!decode_inheritance_encrypted_data(
-          encoded_data, total_size, &decryption_context->encrypted_data)) {
+          encoded_data, size, &decryption_context->encrypted_data)) {
     return false;
   }
 
@@ -542,14 +556,14 @@ static bool send_decrypted_data(inheritance_query_t *query) {
       buffer[INHERITANCE_DECRYPT_DATA_WITH_PIN_DECRYPTED_DATA_STRUCTURE_SIZE] =
           {0};
   size_t bytes_encoded = 0;
-  if (!get_pb_encoded_buffer(&decryption_context->response_payload,
-                             buffer,
-                             sizeof(buffer),
-                             &bytes_encoded) ||
-      !inheritance_send_in_chunks(query, buffer, bytes_encoded)) {
-    return false;
-  }
-  return true;
+  bool status = get_pb_encoded_buffer(&decryption_context->response_payload,
+                                      buffer,
+                                      sizeof(buffer),
+                                      &bytes_encoded) &&
+                inheritance_send_in_chunks(query, buffer, bytes_encoded);
+  // the buffer holds the decrypted messages
+  memzero(buffer, sizeof(buffer));
+  return status;
 }
 
 static bool decrypt_packet(void) {
@@ -568,9 +582,19 @@ static bool decrypt_packet(void) {
 static bool deserialize_packet(void) {
   SET_FLOW_TAG(DECRYPTION_PACKET_DESERIALIZE_FLOW);
   uint16_t packet_index = 0;
+  const uint16_t packet_size = decryption_context->encrypted_data.data.size;
   decryption_context->data_count =
       decryption_context->encrypted_data.data.bytes[packet_index++];
+  if (decryption_context->data_count > INHERITANCE_MESSAGES_MAX_COUNT) {
+    SET_ERROR_TYPE(DECRYPTION_INVALID_DATA_ERROR);
+    return false;
+  }
   for (uint8_t index = 0; index < decryption_context->data_count; index++) {
+    // need 1 (tag) + 2 (length) bytes still available in the packet
+    if ((uint32_t)packet_index + 3 > packet_size) {
+      SET_ERROR_TYPE(DECRYPTION_INVALID_DATA_ERROR);
+      return false;
+    }
     decryption_context->response_payload.decrypted_data[index].tag =
         decryption_context->encrypted_data.data.bytes[packet_index];
     packet_index++;    ///< Tag
@@ -578,6 +602,17 @@ static bool deserialize_packet(void) {
     decryption_context->data[index].encrypted_data_size = U16_READ_BE_ARRAY(
         &decryption_context->encrypted_data.data.bytes[packet_index]);
     packet_index += 2;    ///< Read length
+
+    // reject a length that overflows the destination buffer or runs past the
+    // end of the received packet
+    if (decryption_context->data[index].encrypted_data_size >
+            ENCRYPTED_DATA_SIZE ||
+        (uint32_t)packet_index +
+                decryption_context->data[index].encrypted_data_size >
+            packet_size) {
+      SET_ERROR_TYPE(DECRYPTION_INVALID_DATA_ERROR);
+      return false;
+    }
 
     memcpy(decryption_context->data[index].encrypted_data,
            &decryption_context->encrypted_data.data.bytes[packet_index],
@@ -644,28 +679,44 @@ static bool show_data(void) {
   pb_size_t response_count = 0;
 
   for (uint8_t i = 0; i < decryption_context->data_count; i++) {
-    uint8_t tag = decryption_context->data[i].plain_data[0];
+    const secure_data_t *data = &decryption_context->data[i];
+    // tag (1 byte) + length (2 bytes) + value, as decrypted by the card
+    if (data->plain_data_size < 3) {
+      SET_ERROR_TYPE(DECRYPTION_INVALID_DATA_ERROR);
+      return false;
+    }
+    uint8_t tag = data->plain_data[0];
+    uint16_t length = U16_READ_BE_ARRAY(data->plain_data + 1);
+    if (length > data->plain_data_size - 3) {
+      SET_ERROR_TYPE(DECRYPTION_INVALID_DATA_ERROR);
+      return false;
+    }
 
     if (tag == INHERITANCE_ONLY_SHOW_ON_DEVICE) {
+      char pin[MAX_PIN_SIZE + 1] = {0};
+      if (length > MAX_PIN_SIZE) {
+        SET_ERROR_TYPE(DECRYPTION_INVALID_DATA_ERROR);
+        return false;
+      }
+      memcpy(pin, data->plain_data + 3, length);
       char msg[100] = {0};
       snprintf(msg,
                sizeof(msg),
                UI_TEXT_PIN,    ///< TODO: Make this generic
-               &decryption_context->data[i].plain_data[3]);
-      message_scr_init(msg);    ///< sizeof (tag) + sizeof (length) = 3
+               pin);
+      memzero(pin, sizeof(pin));
+      message_scr_init(msg);
       // Do not care about the return value from confirmation screen
       (void)get_state_on_confirm_scr(0, 0, 0);
     } else {
-      uint16_t offset = 1;    // Skip tag
-      decryption_context->response_payload.decrypted_data[response_count]
-          .message.size =
-          U16_READ_BE_ARRAY(decryption_context->data[i].plain_data + offset);
-      offset += 2;    // Skip length
-      memcpy(decryption_context->response_payload.decrypted_data[response_count]
-                 .message.bytes,
-             decryption_context->data[i].plain_data + offset,
-             decryption_context->response_payload.decrypted_data[response_count]
-                 .message.size);
+      inheritance_plain_data_t *decrypted_data =
+          &decryption_context->response_payload.decrypted_data[response_count];
+      if (length > sizeof(decrypted_data->message.bytes)) {
+        SET_ERROR_TYPE(DECRYPTION_INVALID_DATA_ERROR);
+        return false;
+      }
+      decrypted_data->message.size = length;
+      memcpy(decrypted_data->message.bytes, data->plain_data + 3, length);
       decryption_context->response_payload.decrypted_data_count =
           ++response_count;
     }

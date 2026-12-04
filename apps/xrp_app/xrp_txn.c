@@ -358,7 +358,7 @@ static bool fetch_valid_input(xrp_query_t *query) {
 static bool get_user_verification(void) {
   const xrp_unsigned_txn *decoded_utxn = xrp_txn_context->raw_txn;
 
-  char to_address[XRP_ACCOUNT_ADDRESS_LENGTH] = "";
+  char to_address[XRP_ACCOUNT_ADDRESS_LENGTH + 1] = "";
 
   uint8_t prefixed_account_id[XRP_PREFIXED_ACCOUNT_ID_LENGTH];
   prefixed_account_id[0] = 0x00;
@@ -370,7 +370,7 @@ static bool get_user_verification(void) {
           XRP_PREFIXED_ACCOUNT_ID_LENGTH,
           HASHER_SHA2D,
           to_address,
-          XRP_ACCOUNT_ADDRESS_LENGTH + 1,
+          sizeof(to_address),
           XRP_BASE58_DIGITS_ORDERED)) {
     xrp_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 2);
     return false;
@@ -402,6 +402,23 @@ static bool get_user_verification(void) {
            XRP_LUNIT);
 
   if (!core_confirmation(display, xrp_send_error)) {
+    return false;
+  }
+
+  // verify fee
+  char fee_string[30] = {'\0'};
+  double decimal_fee = (double)decoded_utxn->Fee;
+  decimal_fee *= 1e-6;
+  snprintf(fee_string, sizeof(fee_string), "%.6f", decimal_fee);
+
+  char fee_display[100] = {'\0'};
+  snprintf(fee_display,
+           sizeof(fee_display),
+           UI_TEXT_VERIFY_FEE,
+           fee_string,
+           XRP_LUNIT);
+
+  if (!core_confirmation(fee_display, xrp_send_error)) {
     return false;
   }
 
@@ -441,24 +458,41 @@ static bool sign_txn(der_sig_t *der_signature) {
              digest);
 
   HDNode hdnode = {0};
-  derive_hdnode_from_path(xrp_txn_context->init_info.derivation_path,
-                          xrp_txn_context->init_info.derivation_path_count,
-                          SECP256K1_NAME,
-                          seed,
-                          &hdnode);
+  uint8_t signature[64] = {0};
+  uint8_t account_id[20] = {0};
+  const xrp_unsigned_txn *utxn = xrp_txn_context->raw_txn;
+  bool status =
+      derive_hdnode_from_path(xrp_txn_context->init_info.derivation_path,
+                              xrp_txn_context->init_info.derivation_path_count,
+                              SECP256K1_NAME,
+                              seed,
+                              &hdnode);
+  if (status) {
+    // the signing key and the sending account (neither is shown) must be this
+    // key's own: AccountID = RIPEMD160(SHA256(public key))
+    ecdsa_get_pubkeyhash(hdnode.public_key, HASHER_SHA2_RIPEMD, account_id);
+    status = 0 == memcmp(utxn->SigningPubKey,
+                         hdnode.public_key,
+                         sizeof(utxn->SigningPubKey)) &&
+             0 == memcmp(utxn->Account, account_id, sizeof(utxn->Account));
+  }
+  // the signature is verified before release (deterministic nonce)
+  status = status && ecdsa_sign_digest_checked(
+                         &secp256k1, &hdnode, digest, signature, NULL, NULL);
 
-  uint8_t signature[64];
-  ecdsa_sign_digest(
-      &secp256k1, hdnode.private_key, digest, signature, NULL, NULL);
-
-  der_signature->size = ecdsa_sig_to_der(signature, der_signature->bytes);
+  if (status) {
+    der_signature->size = ecdsa_sig_to_der(signature, der_signature->bytes);
+  } else {
+    xrp_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+  }
+  memzero(account_id, sizeof(account_id));
 
   memzero(digest, sizeof(digest));
   memzero(seed, sizeof(seed));
   memzero(&hdnode, sizeof(hdnode));
   memzero(signature, sizeof(signature));
 
-  return true;
+  return status;
 }
 
 static bool send_signature(xrp_query_t *query, const der_sig_t *der_signature) {
@@ -498,6 +532,20 @@ void xrp_sign_transaction(xrp_query_t *query) {
   }
 
   if (xrp_txn_context) {
+    // the buffers are allocated while fetching the transaction and must be
+    // released on every path, or each sign attempt leaks up to 64 KB of heap
+    if (NULL != xrp_txn_context->transaction) {
+      // only allocated when this size passed the check in fetch_valid_input
+      memzero(xrp_txn_context->transaction,
+              xrp_txn_context->init_info.transaction_size);
+      free(xrp_txn_context->transaction);
+      xrp_txn_context->transaction = NULL;
+    }
+    if (NULL != xrp_txn_context->raw_txn) {
+      memzero(xrp_txn_context->raw_txn, sizeof(xrp_unsigned_txn));
+      free(xrp_txn_context->raw_txn);
+      xrp_txn_context->raw_txn = NULL;
+    }
     free(xrp_txn_context);
     xrp_txn_context = NULL;
   }

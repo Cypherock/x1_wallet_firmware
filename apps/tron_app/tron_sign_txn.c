@@ -310,8 +310,18 @@ STATIC bool tron_fetch_valid_transaction(tron_query_t *query) {
   const common_chunk_payload_t *payload = &txn_data->chunk_payload;
   const common_chunk_payload_chunk_t *chunk = &txn_data->chunk_payload.chunk;
 
+  if (0 == total_size) {
+    tron_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                    ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
   // allocate memory for storing transaction
   tron_txn_context->transaction = (uint8_t *)malloc(total_size);
+  if (NULL == tron_txn_context->transaction) {
+    tron_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG,
+                    ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
   while (1) {
     if (!tron_get_query(query, TRON_QUERY_SIGN_TXN_TAG) ||
         !check_which_request(query, TRON_SIGN_TXN_REQUEST_TXN_DATA_TAG)) {
@@ -349,6 +359,11 @@ STATIC bool tron_fetch_valid_transaction(tron_query_t *query) {
   }
   tron_txn_context->raw_txn =
       (tron_transaction_raw_t *)malloc(sizeof(tron_transaction_raw_t));
+  if (NULL == tron_txn_context->raw_txn) {
+    tron_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG,
+                    ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
   // decode and verify the received transaction
   if (0 != tron_byte_array_to_raw_txn(tron_txn_context->transaction,
                                       total_size,
@@ -378,7 +393,7 @@ static bool fetch_seed(tron_query_t *query, uint8_t *seed_out) {
 
   if (!reconstruct_seed(
           tron_txn_context->init_info.wallet_id, seed_out, tron_send_error)) {
-    memzero(seed_out, sizeof(seed_out));
+    memzero(seed_out, 64);
     return false;
   }
 
@@ -407,17 +422,33 @@ static bool send_signature(tron_query_t *query,
              tron_txn_context->init_info.transaction_size,
              txid);
 
-  // sign transaction
-  if (!derive_hdnode_from_path(hd_path, depth, SECP256K1_NAME, seed, &hdnode))
-    return false;
-
+  // sign transaction; the signature is verified before release
   uint8_t v_value = 0;
-  ecdsa_sign_digest(
-      &secp256k1, hdnode.private_key, txid, sig->signature, &v_value, NULL);
-  sig->signature[64] = v_value;
+  uint8_t public_key[65] = {0};
+  bool status =
+      derive_hdnode_from_path(hd_path, depth, SECP256K1_NAME, seed, &hdnode);
+  if (status) {
+    // the transaction must spend from this key's own account
+    ecdsa_get_public_key65(&secp256k1, hdnode.private_key, public_key);
+    if (!tron_is_own_account_txn(tron_txn_context->raw_txn, public_key)) {
+      memzero(&hdnode, sizeof(hdnode));
+      memzero(seed, 64);
+      tron_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+      return false;
+    }
+  }
+  status =
+      status && ecdsa_sign_digest_checked(
+                    &secp256k1, &hdnode, txid, sig->signature, &v_value, NULL);
 
   memzero(&hdnode, sizeof(hdnode));
-  memzero(seed, sizeof(seed));
+  memzero(seed, 64);
+  if (!status) {
+    tron_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return false;
+  }
+  sig->signature[64] = v_value;
 
   memcpy(&result.sign_txn.signature,
          sig,
@@ -433,6 +464,11 @@ static bool send_signature(tron_query_t *query,
 
 void tron_sign_transaction(tron_query_t *query) {
   tron_txn_context = (tron_txn_context_t *)malloc(sizeof(tron_txn_context_t));
+  if (NULL == tron_txn_context) {
+    tron_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG,
+                    ERROR_DATA_FLOW_INVALID_DATA);
+    return;
+  }
   memzero(tron_txn_context, sizeof(tron_txn_context_t));
   tron_sign_txn_signature_response_t sig = {0};
   uint8_t seed[64] = {0};
@@ -448,8 +484,16 @@ void tron_sign_transaction(tron_query_t *query) {
   if (NULL != tron_txn_context->transaction) {
     free(tron_txn_context->transaction);
   }
+  // the decoded transaction was never freed, leaking on every sign attempt
+  if (NULL != tron_txn_context->raw_txn) {
+    memzero(tron_txn_context->raw_txn, sizeof(tron_transaction_raw_t));
+    free(tron_txn_context->raw_txn);
+  }
   if (NULL != tron_txn_context) {
     free(tron_txn_context);
     tron_txn_context = NULL;
   }
+  // display nodes are only freed on the success path while verifying; free
+  // them on every exit
+  cy_free();
 }
