@@ -291,16 +291,19 @@ static reconstruct_state_e reconstruct_wallet_handler(reconstruct_state_e state,
              wallet_shamir_data.share_encryption_data[0],
              PADDED_NONCE_SIZE + WALLET_MAC_SIZE);
 
+      // a card share that fails its tag check is treated like shares that do
+      // not rebuild the wallet
+      bool decrypted = true;
       if (WALLET_IS_PIN_SET(wallet.wallet_info)) {
-        decrypt_shares();
+        decrypted = decrypt_shares();
       }
 
-      bool recovered =
-          recover_secret_from_shares(BLOCK_SIZE,
-                                     MINIMUM_NO_OF_SHARES,
-                                     wallet_shamir_data.mnemonic_shares,
-                                     wallet_shamir_data.share_x_coords,
-                                     secret_out);
+      bool recovered = decrypted && recover_secret_from_shares(
+                                        BLOCK_SIZE,
+                                        MINIMUM_NO_OF_SHARES,
+                                        wallet_shamir_data.mnemonic_shares,
+                                        wallet_shamir_data.share_x_coords,
+                                        secret_out);
 
       memzero(wallet_shamir_data.mnemonic_shares,
               sizeof(wallet_shamir_data.mnemonic_shares));

@@ -175,15 +175,17 @@ static sync_state_e sync_wallet_handler(sync_state_e state) {
              wallet_shamir_data.share_encryption_data[0],
              PADDED_NONCE_SIZE);
 
+      bool decrypted = true;
       if (WALLET_IS_PIN_SET(wallet.wallet_info)) {
         memcpy(temp_password_hash,
                wallet_credential_data.password_single_hash,
                SHA256_DIGEST_LENGTH);
-        decrypt_shares();
+        decrypted = decrypt_shares();
       }
 
       Flash_Wallet *flash_wallet = NULL;
       bool is_valid =
+          decrypted &&
           SUCCESS == get_flash_wallet_by_name((const char *)wallet.wallet_name,
                                               &flash_wallet) &&
           NULL != flash_wallet;
