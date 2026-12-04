@@ -92,6 +92,20 @@ bool canton_get_versioned_message_data(const uint8_t *buf,
                                        uint32_t *data_size);
 
 /**
+ * @brief Checks that a topology transaction payload holds only fields the
+ * device knows, each at most once.
+ * @details The signed hash covers the received bytes, and the ledger acts on
+ * fields the device's decoder would skip (e.g. party signing keys added in
+ * newer Canton versions), so an unknown or repeated field must be rejected.
+ *
+ * @param[in] payload Payload of the versioned topology transaction
+ * @param[in] payload_size Size of payload
+ * @return true if every field is known and appears at most once
+ */
+bool canton_check_topology_txn_fields(const uint8_t *payload,
+                                      uint32_t payload_size);
+
+/**
  * @brief Generates the party id string from the public key.
  *
  * @param[in] public_key The public key

@@ -289,7 +289,7 @@ static bool validate_and_store_namespace_delegation_proposal(
     canton_unsigned_txn_external_info_t *ut_txn) {
   // topology txns are of type ADD_REPLACE only
   if (proposal->operation != CANTON_TOPOLOGY_CHANGE_OP_ADD_REPLACE ||
-      !proposal->has_mapping ||
+      !proposal->has_mapping || proposal->has_store ||
       proposal->mapping.which_mapping !=
           CANTON_TOPOLOGY_MAPPING_NAMESPACE_DELEGATION_TAG) {
     return false;
@@ -342,7 +342,10 @@ static bool parse_hash_and_validate_transaction_external(
     case CANTON_SUPPORTED_TXN_TYPE_NAMESPACE_DELEGATION: {
       canton_generate_transaction_request_proposal_t decoded_proposal =
           CANTON_GENERATE_TRANSACTION_REQUEST_PROPOSAL_INIT_ZERO;
-      if (!decode_canton_serialized_data(
+      // the received bytes are signed, so a field the decoder would skip
+      // must be rejected
+      if (!canton_check_topology_txn_fields(payload, payload_size) ||
+          !decode_canton_serialized_data(
               payload,
               payload_size,
               CANTON_GENERATE_TRANSACTION_REQUEST_PROPOSAL_FIELDS,
