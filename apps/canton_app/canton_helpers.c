@@ -64,8 +64,10 @@
 
 #include <stddef.h>
 
+#include "canton/canton_topology_txn.pb.h"
 #include "canton_context.h"
 #include "coin_utils.h"
+#include "pb_depth.h"
 #include "sha2.h"
 
 /*****************************************************************************
@@ -75,6 +77,9 @@
 /*****************************************************************************
  * PRIVATE MACROS AND DEFINES
  *****************************************************************************/
+
+// deepest topology message nesting is 4
+#define CANTON_TOPOLOGY_PB_MAX_DEPTH 8
 
 /*****************************************************************************
  * PRIVATE TYPEDEFS
@@ -196,6 +201,19 @@ bool canton_get_versioned_message_data(const uint8_t *buf,
     }
   }
   return true;
+}
+
+bool canton_check_topology_txn_fields(const uint8_t *payload,
+                                      uint32_t payload_size) {
+  // only the field addresses of the layout are used
+  static const canton_generate_transaction_request_proposal_t layout =
+      CANTON_GENERATE_TRANSACTION_REQUEST_PROPOSAL_INIT_ZERO;
+  // proposal > mapping > party to participant > signing keys > key
+  return pb_check_strict(payload,
+                         payload_size,
+                         CANTON_GENERATE_TRANSACTION_REQUEST_PROPOSAL_FIELDS,
+                         &layout,
+                         CANTON_TOPOLOGY_PB_MAX_DEPTH);
 }
 
 bool get_party_id(const uint8_t *public_key, char *party_id) {

@@ -269,6 +269,30 @@ static bool handle_initiate_query(const canton_query_t *query) {
   return true;
 }
 
+static bool store_party_signing_key(const uint8_t *spki,
+                                    const char *party,
+                                    canton_unsigned_topology_txn *ut_txn) {
+  // DER SubjectPublicKeyInfo: fixed Ed25519 header then the raw key
+  const uint8_t *public_key = canton_ed25519_key_from_spki(spki);
+  if (NULL == public_key) {
+    return false;
+  }
+
+  // the party id is derived from the key, so a key that derives the party id
+  // is the party's own key
+  char party_id[CANTON_PARTY_ID_SIZE] = {0};
+  if (!get_party_id(public_key, party_id) || 0 != strcmp(party, party_id)) {
+    return false;
+  }
+
+  if (ut_txn->has_public_key) {
+    return 0 == memcmp(ut_txn->public_key, public_key, CANTON_PUB_KEY_SIZE);
+  }
+  memcpy(ut_txn->public_key, public_key, CANTON_PUB_KEY_SIZE);
+  ut_txn->has_public_key = true;
+  return true;
+}
+
 static bool validate_and_store_party_txn_proposal(
     const canton_generate_transaction_request_proposal_t *proposal,
     canton_unsigned_topology_txn *ut_txn) {
@@ -279,8 +303,9 @@ static bool validate_and_store_party_txn_proposal(
     return false;
   }
 
-  // a proposal without a mapping would be signed without being validated
-  if (!proposal->has_mapping) {
+  // a proposal without a mapping would be signed without being validated; a
+  // store is not part of a topology transaction
+  if (!proposal->has_mapping || proposal->has_store) {
     canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                       ERROR_DATA_FLOW_INVALID_DATA);
     return false;
@@ -388,6 +413,20 @@ static bool validate_and_store_party_txn_proposal(
                           ERROR_DATA_FLOW_INVALID_DATA);
         return false;
       }
+
+      // party signing keys replace the keys of the PartyToKeyMapping for
+      // external signing, so they may only be the party's own key
+      if (party_to_participant.has_party_signing_keys &&
+          (1 != party_to_participant.party_signing_keys.threshold ||
+           1 != party_to_participant.party_signing_keys.keys_count ||
+           !store_party_signing_key(
+               party_to_participant.party_signing_keys.keys[0].public_key,
+               party_to_participant.party,
+               ut_txn))) {
+        canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                          ERROR_DATA_FLOW_INVALID_DATA);
+        return false;
+      }
       break;
     }
 
@@ -467,6 +506,13 @@ static bool parse_and_hash_party_txn_proposal(
   if (!canton_get_versioned_message_data(
           serialized_txn, serialized_txn_size, &payload, &payload_size) ||
       0 == payload_size || UINT16_MAX < payload_size) {
+    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+  // the received bytes are signed, so a field the decoder would skip must be
+  // rejected
+  if (!canton_check_topology_txn_fields(payload, payload_size)) {
     canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                       ERROR_DATA_FLOW_INVALID_DATA);
     return false;
