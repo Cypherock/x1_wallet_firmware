@@ -396,6 +396,10 @@ const char *ui_text_confirm_passphrase = "Confirm passphrase";
 const char *ui_text_receive_on = "Receive on";
 const char *ui_text_verify_address = "Verify address";
 const char *ui_text_verify_amount = "Verify amount";
+const char *ui_text_verify_everstake_validator = "Verify Everstake validator";
+const char *ui_text_deactivate_solana_staking = "Deactivate Solana staking";
+const char *ui_text_verify_split_amount = "Verify split amount";
+const char *ui_text_verify_withdraw_amount = "Verify withdraw amount";
 const char *ui_text_verify_contract = "Verify contract";
 const char *ui_text_unverified_contract =
     LV_SYMBOL_WARNING " Warning!\nUnverified contract";
@@ -601,6 +605,25 @@ const char *ui_text_principal_id = "Principal Id";
 const char *ui_text_account_id = "Account Id";
 const char *ui_text_verify_principal_id = "Verify principal id";
 const char *ui_text_verify_account_id = "Verify account id";
+
+// EVM staking
+const char *ui_text_stake_eth_everstake = "Stake ETH with Everstake";
+const char *ui_text_unstake_eth_everstake = "Unstake ETH from Everstake";
+const char *ui_text_claim_unstaked_eth_everstake =
+    "Claim unstaked ETH from Everstake";
+const char *ui_text_approve_pol_staking = "Approve POL for staking";
+const char *ui_text_stake_pol_everstake = "Stake POL with Everstake";
+const char *ui_text_unstake_pol_everstake = "Unstake POL from Everstake";
+const char *ui_text_claim_unstaked_pol_everstake =
+    "Claim unstaked POL from Everstake";
+const char *ui_text_claim_rewards_pol_everstake =
+    "Claim POL rewards from Everstake";
+const char *ui_text_restake_pol_everstake =
+    "Restake POL rewards with Everstake";
+const char *ui_text_unlimited_approval =
+    LV_SYMBOL_WARNING " Warning!\nUnlimited approval";
+const char *ui_text_infinite = "Infinite";
+const char *ui_text_pol = "POL";
 
 #ifdef ALLOW_LOG_EXPORT
 const char *ui_text_send_logs_prompt =
