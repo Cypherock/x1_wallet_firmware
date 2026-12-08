@@ -389,6 +389,7 @@ static uint8_t *encode_metadata(
 static bool parse_display_info(const char *choice_id,
                                const canton_value_t *chosen_value,
                                bool input_contract,
+                               bool create_node,
                                bool *recognized);
 
 /*****************************************************************************
@@ -532,6 +533,7 @@ static bool is_root_node(int32_t node_id) {
  * recognized action is accepted from each.
  */
 static bool collect_display_info(int32_t node_id,
+                                 bool create_node,
                                  const char *choice_id,
                                  const canton_value_t *value,
                                  const char *contract_id) {
@@ -542,7 +544,8 @@ static bool collect_display_info(int32_t node_id,
   }
 
   bool recognized = false;
-  if (!parse_display_info(choice_id, value, input_contract, &recognized)) {
+  if (!parse_display_info(
+          choice_id, value, input_contract, create_node, &recognized)) {
     return false;
   }
   if (!recognized) {
@@ -1465,8 +1468,11 @@ static uint8_t *encode_exercise_node(const canton_exercise_t *node,
   // we would want to extract amount, receiver address right before encoding
   // them. They are stored in exersie node's chosen_value field.
 
-  if (!collect_display_info(
-          node_id, node->choice_id, node->chosen_value, node->contract_id)) {
+  if (!collect_display_info(node_id,
+                            false,
+                            node->choice_id,
+                            node->chosen_value,
+                            node->contract_id)) {
     free(buf);
     return NULL;
   }
@@ -1577,6 +1583,7 @@ static uint8_t *encode_create_node(const canton_create_t *node,
     offset += tmp_len;
 
     if (!collect_display_info(node_id,
+                              true,
                               node->template_id.entity_name,
                               node->argument,
                               node->contract_id)) {
@@ -1769,6 +1776,40 @@ static bool copy_display_string(char *dst, size_t dst_size, const char *src) {
   return true;
 }
 
+/// fields read for display, tracked per record by claim_display_field
+enum {
+  DISPLAY_FIELD_TRANSFER = 1 << 0,
+  DISPLAY_FIELD_SENDER = 1 << 1,
+  DISPLAY_FIELD_RECEIVER = 1 << 2,
+  DISPLAY_FIELD_AMOUNT = 1 << 3,
+  DISPLAY_FIELD_START_TIME = 1 << 4,
+  DISPLAY_FIELD_EXPIRY_TIME = 1 << 5,
+  DISPLAY_FIELD_INSTRUMENT_ID = 1 << 6,
+  DISPLAY_FIELD_META = 1 << 7,
+  DISPLAY_FIELD_ID = 1 << 8,
+  DISPLAY_FIELD_ADMIN = 1 << 9,
+  DISPLAY_FIELD_PROVIDER = 1 << 10,
+  DISPLAY_FIELD_DELEGATION = 1 << 11,
+  DISPLAY_FIELD_OWNER = 1 << 12,
+  DISPLAY_FIELD_OPERATOR = 1 << 13,
+};
+
+/**
+ * A field read for display may appear only once in its record, and only with
+ * its expected type: a second copy would replace the value shown, and a copy
+ * of another type would be signed without being shown.
+ */
+static bool claim_display_field(const canton_value_t *value,
+                                pb_size_t expected_tag,
+                                uint16_t *seen,
+                                uint16_t field) {
+  if (expected_tag != value->which_sum || 0 != (*seen & field)) {
+    return false;
+  }
+  *seen |= field;
+  return true;
+}
+
 /**
  * Formats the memo for display: in full up to CANTON_MEMO_DISPLAY_FULL_MAX
  * chars, else its first CANTON_MEMO_DISPLAY_PREFIX chars and the count of the
@@ -1835,6 +1876,7 @@ static bool parse_display_info_from_transfer_record(
   if (!record || !display_info) {
     return true;
   }
+  uint16_t seen = 0;
   for (size_t i = 0; i < record->fields_count; i++) {
     canton_record_field_t *transfer_field = &record->fields[i];
     canton_value_t *transfer_value = transfer_field->value;
@@ -1844,14 +1886,18 @@ static bool parse_display_info_from_transfer_record(
     }
 
     if (strcmp(cstr(transfer_field->label), TRANSFER_LABEL) == 0) {
-      if (CANTON_VALUE_RECORD_TAG != transfer_value->which_sum) {
-        continue;
+      if (!claim_display_field(transfer_value,
+                               CANTON_VALUE_RECORD_TAG,
+                               &seen,
+                               DISPLAY_FIELD_TRANSFER) ||
+          !transfer_value->record) {
+        return false;
       }
 
       display_info->start_time = display_info->expiry_time = 0;
       display_info->has_memo = false;
       memzero(display_info->memo_display, sizeof(display_info->memo_display));
-      bool meta_seen = false;
+      uint16_t transfer_seen = 0;
 
       canton_record_t *transfer_record = transfer_value->record;
       for (size_t j = 0; j < transfer_record->fields_count; j++) {
@@ -1863,50 +1909,64 @@ static bool parse_display_info_from_transfer_record(
         }
 
         if (strcmp(cstr(display_field->label), SENDER_LABEL) == 0) {
-          if (CANTON_VALUE_PARTY_TAG != display_value->which_sum) {
-            continue;
-          }
-          if (!copy_display_string(display_info->sender_party_id,
+          if (!claim_display_field(display_value,
+                                   CANTON_VALUE_PARTY_TAG,
+                                   &transfer_seen,
+                                   DISPLAY_FIELD_SENDER) ||
+              !copy_display_string(display_info->sender_party_id,
                                    sizeof(display_info->sender_party_id),
                                    display_value->party)) {
             return false;
           }
 
         } else if (strcmp(cstr(display_field->label), RECEIVER_LABEL) == 0) {
-          if (CANTON_VALUE_PARTY_TAG != display_value->which_sum) {
-            continue;
-          }
-          if (!copy_display_string(display_info->receiver_party_id,
+          if (!claim_display_field(display_value,
+                                   CANTON_VALUE_PARTY_TAG,
+                                   &transfer_seen,
+                                   DISPLAY_FIELD_RECEIVER) ||
+              !copy_display_string(display_info->receiver_party_id,
                                    sizeof(display_info->receiver_party_id),
                                    display_value->party)) {
             return false;
           }
 
         } else if (strcmp(cstr(display_field->label), AMOUNT_LABEL) == 0) {
-          if (CANTON_VALUE_NUMERIC_TAG != display_value->which_sum) {
-            continue;
-          }
           // reject what does not fit instead of showing a truncated amount
-          if (!copy_display_string(display_info->amount,
+          if (!claim_display_field(display_value,
+                                   CANTON_VALUE_NUMERIC_TAG,
+                                   &transfer_seen,
+                                   DISPLAY_FIELD_AMOUNT) ||
+              !copy_display_string(display_info->amount,
                                    sizeof(display_info->amount),
                                    display_value->numeric)) {
             return false;
           }
         } else if (strcmp(cstr(display_field->label), START_TIME_LABEL) == 0) {
-          if (CANTON_VALUE_TIMESTAMP_TAG != display_value->which_sum) {
-            continue;
+          if (!claim_display_field(display_value,
+                                   CANTON_VALUE_TIMESTAMP_TAG,
+                                   &transfer_seen,
+                                   DISPLAY_FIELD_START_TIME)) {
+            return false;
           }
           display_info->start_time = display_value->timestamp;
         } else if (strcmp(cstr(display_field->label), EXPIRY_TIME_LABEL) == 0) {
-          if (CANTON_VALUE_TIMESTAMP_TAG != display_value->which_sum) {
-            continue;
+          if (!claim_display_field(display_value,
+                                   CANTON_VALUE_TIMESTAMP_TAG,
+                                   &transfer_seen,
+                                   DISPLAY_FIELD_EXPIRY_TIME)) {
+            return false;
           }
           display_info->expiry_time = display_value->timestamp;
         } else if (strcmp(cstr(display_field->label), INSTRUMENT_ID_LABEL) ==
                    0) {
-          if (CANTON_VALUE_RECORD_TAG != display_value->which_sum) {
-            continue;
+          if (!claim_display_field(display_value,
+                                   CANTON_VALUE_RECORD_TAG,
+                                   &transfer_seen,
+                                   DISPLAY_FIELD_INSTRUMENT_ID) ||
+              !display_value->record) {
+            return false;
           }
+          uint16_t instrument_seen = 0;
           canton_record_t *instrument_record = display_value->record;
           for (size_t k = 0; k < instrument_record->fields_count; k++) {
             canton_record_field_t *instrument_field =
@@ -1917,21 +1977,23 @@ static bool parse_display_info_from_transfer_record(
             }
 
             if (strcmp(cstr(instrument_field->label), ID_LABEL) == 0) {
-              if (CANTON_VALUE_TEXT_TAG != instrument_value->which_sum) {
-                continue;
-              }
               // a truncated id would be whitelisted and shown as another one
-              if (!copy_display_string(display_info->instrument.id,
+              if (!claim_display_field(instrument_value,
+                                       CANTON_VALUE_TEXT_TAG,
+                                       &instrument_seen,
+                                       DISPLAY_FIELD_ID) ||
+                  !copy_display_string(display_info->instrument.id,
                                        sizeof(display_info->instrument.id),
                                        instrument_value->text)) {
                 return false;
               }
             } else if (strcmp(cstr(instrument_field->label), ADMIN_LABEL) ==
                        0) {
-              if (CANTON_VALUE_PARTY_TAG != instrument_value->which_sum) {
-                continue;
-              }
-              if (!copy_display_string(display_info->instrument.admin,
+              if (!claim_display_field(instrument_value,
+                                       CANTON_VALUE_PARTY_TAG,
+                                       &instrument_seen,
+                                       DISPLAY_FIELD_ADMIN) ||
+                  !copy_display_string(display_info->instrument.admin,
                                        sizeof(display_info->instrument.admin),
                                        instrument_value->party)) {
                 return false;
@@ -1939,15 +2001,14 @@ static bool parse_display_info_from_transfer_record(
             }
           }
         } else if (strcmp(cstr(display_field->label), META_LABEL) == 0) {
-          if (CANTON_VALUE_RECORD_TAG != display_value->which_sum ||
-              !display_value->record) {
-            continue;
-          }
           // a second metadata record could carry a memo that is not shown
-          if (meta_seen) {
+          if (!claim_display_field(display_value,
+                                   CANTON_VALUE_RECORD_TAG,
+                                   &transfer_seen,
+                                   DISPLAY_FIELD_META) ||
+              !display_value->record) {
             return false;
           }
-          meta_seen = true;
           if (!parse_memo_from_meta_record(display_value->record,
                                            display_info)) {
             return false;
@@ -1973,6 +2034,7 @@ static bool is_transfer_instruction_entity(const char *entity_name) {
 static bool parse_display_info(const char *choice_id,
                                const canton_value_t *chosen_value,
                                bool input_contract,
+                               bool create_node,
                                bool *recognized) {
   *recognized = false;
   if (!choice_id || !chosen_value) {
@@ -1981,11 +2043,25 @@ static bool parse_display_info(const char *choice_id,
 
   // input contracts only supply the details of a transfer instruction; they
   // never decide what the transaction does
-  if (input_contract && !is_transfer_instruction_entity(choice_id)) {
-    return true;
+  bool instruction = is_transfer_instruction_entity(choice_id);
+  if (input_contract) {
+    if (!instruction) {
+      return true;
+    }
+  } else {
+    // a root create node only makes a contract (the proposals), a root
+    // exercise node acts on one (transfer, tap, accept...). A name used by a
+    // node of the other kind is not recognized, so the node is not shown as
+    // that action.
+    bool proposal = 0 == strcmp(choice_id, PREAPPROVAL_CHOICE_ID) ||
+                    0 == strcmp(choice_id, MERGE_DELEGATION_PROPOSAL_CHOICE_ID);
+    if (instruction || create_node != proposal) {
+      return true;
+    }
   }
 
-  if (CANTON_VALUE_RECORD_TAG != chosen_value->which_sum) {
+  if (CANTON_VALUE_RECORD_TAG != chosen_value->which_sum ||
+      !chosen_value->record) {
     return true;
   }
   canton_txn_display_info_t *display_info =
@@ -2001,6 +2077,7 @@ static bool parse_display_info(const char *choice_id,
     *recognized = true;
     display_info->txn_type = CANTON_TXN_TYPE_TAP;
 
+    uint16_t seen = 0;
     for (size_t i = 0; i < record->fields_count; i++) {
       canton_record_field_t *tap_field = &record->fields[i];
       canton_value_t *tap_value = tap_field->value;
@@ -2010,21 +2087,23 @@ static bool parse_display_info(const char *choice_id,
       }
 
       if (strcmp(cstr(tap_field->label), RECEIVER_LABEL) == 0) {
-        if (CANTON_VALUE_PARTY_TAG != tap_value->which_sum) {
-          continue;
-        }
-        if (!copy_display_string(display_info->receiver_party_id,
+        if (!claim_display_field(tap_value,
+                                 CANTON_VALUE_PARTY_TAG,
+                                 &seen,
+                                 DISPLAY_FIELD_RECEIVER) ||
+            !copy_display_string(display_info->receiver_party_id,
                                  sizeof(display_info->receiver_party_id),
                                  tap_value->party)) {
           return false;
         }
 
       } else if (0 == strcmp(cstr(tap_field->label), AMOUNT_LABEL)) {
-        if (CANTON_VALUE_NUMERIC_TAG != tap_value->which_sum) {
-          continue;
-        }
         // reject what does not fit instead of showing a truncated amount
-        if (!copy_display_string(display_info->amount,
+        if (!claim_display_field(tap_value,
+                                 CANTON_VALUE_NUMERIC_TAG,
+                                 &seen,
+                                 DISPLAY_FIELD_AMOUNT) ||
+            !copy_display_string(display_info->amount,
                                  sizeof(display_info->amount),
                                  tap_value->numeric)) {
           return false;
@@ -2056,6 +2135,7 @@ static bool parse_display_info(const char *choice_id,
     *recognized = true;
     display_info->txn_type = CANTON_TXN_TYPE_PREAPPROVAL;
 
+    uint16_t seen = 0;
     for (size_t i = 0; i < record->fields_count; i++) {
       canton_record_field_t *preapproval_field = &record->fields[i];
       canton_value_t *preapproval_value = preapproval_field->value;
@@ -2065,19 +2145,21 @@ static bool parse_display_info(const char *choice_id,
       }
 
       if (strcmp(cstr(preapproval_field->label), RECEIVER_LABEL) == 0) {
-        if (CANTON_VALUE_PARTY_TAG != preapproval_value->which_sum) {
-          continue;
-        }
-        if (!copy_display_string(display_info->receiver_party_id,
+        if (!claim_display_field(preapproval_value,
+                                 CANTON_VALUE_PARTY_TAG,
+                                 &seen,
+                                 DISPLAY_FIELD_RECEIVER) ||
+            !copy_display_string(display_info->receiver_party_id,
                                  sizeof(display_info->receiver_party_id),
                                  preapproval_value->party)) {
           return false;
         }
       } else if (strcmp(cstr(preapproval_field->label), PROVIDER_LABEL) == 0) {
-        if (CANTON_VALUE_PARTY_TAG != preapproval_value->which_sum) {
-          continue;
-        }
-        if (!copy_display_string(display_info->provider_party_id,
+        if (!claim_display_field(preapproval_value,
+                                 CANTON_VALUE_PARTY_TAG,
+                                 &seen,
+                                 DISPLAY_FIELD_PROVIDER) ||
+            !copy_display_string(display_info->provider_party_id,
                                  sizeof(display_info->provider_party_id),
                                  preapproval_value->party)) {
           return false;
@@ -2093,6 +2175,7 @@ static bool parse_display_info(const char *choice_id,
     *recognized = true;
     display_info->txn_type = CANTON_TXN_TYPE_MERGE_DELEGATION_PROPOSAL;
 
+    uint16_t seen = 0;
     for (size_t i = 0; i < record->fields_count; i++) {
       canton_record_field_t *merge_delegation_proposal_field =
           &record->fields[i];
@@ -2105,9 +2188,12 @@ static bool parse_display_info(const char *choice_id,
 
       if (strcmp(cstr(merge_delegation_proposal_field->label),
                  DELEGATION_LABEL) == 0) {
-        if (CANTON_VALUE_RECORD_TAG !=
-            merge_delegation_proposal_value->which_sum) {
-          continue;
+        if (!claim_display_field(merge_delegation_proposal_value,
+                                 CANTON_VALUE_RECORD_TAG,
+                                 &seen,
+                                 DISPLAY_FIELD_DELEGATION) ||
+            !merge_delegation_proposal_value->record) {
+          return false;
         }
 
         canton_record_t *merge_delegation_proposal_record =
@@ -2119,6 +2205,7 @@ static bool parse_display_info(const char *choice_id,
           continue;
         }
 
+        uint16_t delegation_seen = 0;
         for (size_t j = 0; j < merge_delegation_proposal_record->fields_count;
              j++) {
           canton_record_field_t *merge_delegation_field =
@@ -2131,20 +2218,22 @@ static bool parse_display_info(const char *choice_id,
           }
 
           if (strcmp(cstr(merge_delegation_field->label), OWNER_LABEL) == 0) {
-            if (CANTON_VALUE_PARTY_TAG != merge_delegation_value->which_sum) {
-              continue;
-            }
-            if (!copy_display_string(display_info->owner_party_id,
+            if (!claim_display_field(merge_delegation_value,
+                                     CANTON_VALUE_PARTY_TAG,
+                                     &delegation_seen,
+                                     DISPLAY_FIELD_OWNER) ||
+                !copy_display_string(display_info->owner_party_id,
                                      sizeof(display_info->owner_party_id),
                                      merge_delegation_value->party)) {
               return false;
             }
           } else if (strcmp(cstr(merge_delegation_field->label),
                             OPERATOR_LABEL) == 0) {
-            if (CANTON_VALUE_PARTY_TAG != merge_delegation_value->which_sum) {
-              continue;
-            }
-            if (!copy_display_string(display_info->provider_party_id,
+            if (!claim_display_field(merge_delegation_value,
+                                     CANTON_VALUE_PARTY_TAG,
+                                     &delegation_seen,
+                                     DISPLAY_FIELD_OPERATOR) ||
+                !copy_display_string(display_info->provider_party_id,
                                      sizeof(display_info->provider_party_id),
                                      merge_delegation_value->party)) {
               return false;

@@ -808,6 +808,13 @@ static bool get_user_verification(void) {
   canton_transaction_type_t txn_type = display_info->txn_type;
 
   if (use_signature_verification) {
+    // a swap only sends funds to the exchange; no other action (accept,
+    // reject, withdraw, tap...) is part of it, even with the same receiver
+    if (CANTON_TXN_TYPE_TRANSFER != txn_type) {
+      canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                        ERROR_DATA_FLOW_INVALID_DATA);
+      return false;
+    }
     if (!exchange_validate_stored_signature(receiver_party_id,
                                             CANTON_PARTY_ID_STR_SIZE_MAX)) {
       return false;
