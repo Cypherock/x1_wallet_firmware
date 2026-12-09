@@ -85,6 +85,7 @@
 #include "application_startup.h"
 #include "board.h"
 #include "logger.h"
+#include "memory_protection.h"
 #include "onboarding.h"
 #include "stdio.h"
 #include "stdlib.h"
@@ -134,10 +135,13 @@ static void memory_monitor(lv_task_t *param);
  */
 
 int main(void) {
+  mpu_init();
 #ifdef DEV_BUILD
   ekp_queue_init();
 #endif
   application_init();
+  // main never returns, so changing the canary here can not fail a check
+  stack_guard_init();
   caq_init();
 
 #ifdef RUN_ENGINE
