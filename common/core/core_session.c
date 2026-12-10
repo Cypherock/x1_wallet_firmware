@@ -65,6 +65,7 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "aes.h"
@@ -80,6 +81,7 @@
 #include "device_authentication_api.h"
 #include "ecdsa.h"
 #include "flash_api.h"
+#include "hmac.h"
 #include "logger.h"
 #include "nist256p1.h"
 #include "options.h"
@@ -129,12 +131,12 @@ static bool derive_server_public_key(uint8_t *server_verification_pub_key);
 static bool session_verify_server_signature();
 
 /**
- * @brief Derives both the session IV and session key.
+ * @brief Derives the session encryption and MAC keys.
  *
- * @return true if both the session IV and session key are successfully derived.
+ * @return true if both keys are derived.
  * @return false otherwise.
  */
-static bool derive_session_iv_and_session_key();
+static bool derive_session_keys();
 
 /**
  * @brief Generates the device key and signs the payload as part of the session
@@ -214,28 +216,79 @@ static bool derive_server_public_key(uint8_t *server_verification_pub_key) {
   return true;
 }
 
-static bool derive_session_iv_and_session_key() {
-  // generate session iv
-  uint8_t buffer[SESSION_PUB_KEY_SIZE * 2] = {0};
-  uint8_t hash[SHA256_DIGEST_LENGTH] = {0};
-  memcpy(buffer, session.device_random_pub_key, SESSION_PUB_KEY_SIZE);
-  memcpy(buffer + SESSION_PUB_KEY_SIZE,
-         session_ctx->server.request_pointer->session_random_public,
-         SESSION_PUB_KEY_SIZE);
-  sha256_Raw(buffer, sizeof(buffer), hash);
-  memzero(session.session_iv, sizeof(session.session_iv));
-  memcpy(session.session_iv, hash, sizeof(session.session_iv));
-  // generate session key
+/// Domain labels of the session key schedule and of each message direction
+static const char SESSION_KDF_LABEL[] = "Cypherock X1 session v2";
+static const char SESSION_ENC_KEY_LABEL[] = "enc";
+static const char SESSION_MAC_KEY_LABEL[] = "mac";
+static const char SESSION_TO_SERVER_LABEL[] = "X1 session device to server";
+static const char SESSION_TO_DEVICE_LABEL[] = "X1 session server to device";
+
+static bool derive_session_keys() {
+  // the ECDH x coordinate is not used as a key directly: both keys come from
+  // HMAC-SHA256 over it and both ephemeral public keys, so each session's
+  // keys are bound to that exchange
+  uint8_t shared_x[SESSION_KEY_SIZE] = {0};
   if (ecdh_multiply(&secp256k1,
                     session.device_random_priv_key,
                     session_ctx->server.request_pointer
                         ->session_random_public,    // TODO: Update proto name
                                                     // to server_random_pub_key
-                    session.session_key) != 0) {
+                    shared_x) != 0) {
     SET_ERROR_TYPE(SESSION_KEY_GENERATION_ERROR);
     return false;
   }
+
+  uint8_t transcript[SESSION_KEY_SIZE + 2 * SESSION_PUB_KEY_SIZE] = {0};
+  memcpy(transcript, shared_x, SESSION_KEY_SIZE);
+  memcpy(transcript + SESSION_KEY_SIZE,
+         session.device_random_pub_key,
+         SESSION_PUB_KEY_SIZE);
+  memcpy(transcript + SESSION_KEY_SIZE + SESSION_PUB_KEY_SIZE,
+         session_ctx->server.request_pointer->session_random_public,
+         SESSION_PUB_KEY_SIZE);
+
+  uint8_t prk[SHA256_DIGEST_LENGTH] = {0};
+  hmac_sha256((const uint8_t *)SESSION_KDF_LABEL,
+              sizeof(SESSION_KDF_LABEL) - 1,
+              transcript,
+              sizeof(transcript),
+              prk);
+  hmac_sha256(prk,
+              sizeof(prk),
+              (const uint8_t *)SESSION_ENC_KEY_LABEL,
+              sizeof(SESSION_ENC_KEY_LABEL) - 1,
+              session.session_enc_key);
+  hmac_sha256(prk,
+              sizeof(prk),
+              (const uint8_t *)SESSION_MAC_KEY_LABEL,
+              sizeof(SESSION_MAC_KEY_LABEL) - 1,
+              session.session_mac_key);
+
+  memzero(shared_x, sizeof(shared_x));
+  memzero(transcript, sizeof(transcript));
+  memzero(prk, sizeof(prk));
   return true;
+}
+
+/// HMAC-SHA256(mac key, label || iv || ciphertext)
+static void session_compute_mac(const char *label,
+                                size_t label_len,
+                                const uint8_t *iv_and_ciphertext,
+                                size_t size,
+                                uint8_t *mac) {
+  HMAC_SHA256_CTX ctx = {0};
+  hmac_sha256_Init(&ctx, session.session_mac_key, SESSION_KEY_SIZE);
+  hmac_sha256_Update(&ctx, (const uint8_t *)label, label_len);
+  hmac_sha256_Update(&ctx, iv_and_ciphertext, size);
+  hmac_sha256_Final(&ctx, mac);
+}
+
+static bool session_mac_equal(const uint8_t *a, const uint8_t *b) {
+  uint8_t diff = 0;
+  for (size_t i = 0; i < SESSION_MAC_SIZE; i++) {
+    diff |= a[i] ^ b[i];
+  }
+  return 0 == diff;
 }
 
 static bool session_create_device_payload(uint8_t *payload) {
@@ -362,8 +415,7 @@ static void start_request(const core_msg_t *core_msg) {
     return;
   }
   session_ctx->server.request_pointer = &core_msg->session_start.request.start;
-  if (session_verify_server_signature() &&
-      derive_session_iv_and_session_key()) {
+  if (session_verify_server_signature() && derive_session_keys()) {
     SET_ERROR_TYPE(SESSION_OK);
     // indicate session is live
     session.state = SESSION_LIVE;
@@ -409,7 +461,9 @@ session_error_type_e core_session_parse_start_message(
   return session_error.type;
 }
 
-session_error_type_e session_aes_encrypt(uint8_t *InOut_data, uint16_t *len) {
+session_error_type_e session_aes_encrypt(uint8_t *InOut_data,
+                                         uint16_t *len,
+                                         size_t capacity) {
   ASSERT(InOut_data != NULL);
   ASSERT(len != NULL);
   if (session.state != SESSION_LIVE) {
@@ -418,55 +472,50 @@ session_error_type_e session_aes_encrypt(uint8_t *InOut_data, uint16_t *len) {
     return SESSION_INVALID_STATE_ERROR;
   }
 
-  uint16_t size = *len;
-  uint8_t payload[size];
-  memzero(payload, size);
+  const size_t size = *len;
+  // PKCS#7: always 1 to 16 bytes of padding
+  const size_t padded_size = (size / AES_BLOCK_SIZE + 1) * AES_BLOCK_SIZE;
+  const size_t out_size = SESSION_IV_SIZE + padded_size + SESSION_MAC_SIZE;
+  if (out_size > capacity || out_size > UINT16_MAX) {
+    LOG_ERROR("session_aes_encrypt error_code:%d\n", SESSION_ENCRYPTION_ERROR);
+    return SESSION_ENCRYPTION_ERROR;
+  }
+
+  uint8_t *payload = malloc(padded_size);
+  if (NULL == payload) {
+    return SESSION_ENCRYPTION_ERROR;
+  }
   memcpy(payload, InOut_data, size);
+  memset(payload + size, (int)(padded_size - size), padded_size - size);
   memzero(InOut_data, size);
 
-  uint8_t last_block[AES_BLOCK_SIZE] = {0};
-  uint8_t remainder = size % AES_BLOCK_SIZE;
+  // a fresh random IV for every message
+  uint8_t iv[SESSION_IV_SIZE] = {0};
+  random_generate(iv, sizeof(iv));
+  memcpy(InOut_data, iv, sizeof(iv));
 
-  // Round down to last whole block
-  size -= remainder;
-  // Copy old last block
-  memcpy(last_block, payload + size, remainder);
-  // Pad new last block with number of missing bytes
-  memset(last_block + remainder,
-         AES_BLOCK_SIZE - remainder,
-         AES_BLOCK_SIZE - remainder);
-
-  // the IV gets mutated, so we make a copy not to touch the original
-  uint8_t initialization_vector[AES_BLOCK_SIZE] = {0};
-  memcpy(initialization_vector, session.session_iv, AES_BLOCK_SIZE);
-
+  session_error_type_e status = SESSION_ENCRYPTION_ERROR;
   aes_encrypt_ctx ctx = {0};
-  if (aes_encrypt_key256(session.session_key, &ctx) != EXIT_SUCCESS) {
+  if (EXIT_SUCCESS == aes_encrypt_key256(session.session_enc_key, &ctx) &&
+      EXIT_SUCCESS ==
+          aes_cbc_encrypt(
+              payload, InOut_data + SESSION_IV_SIZE, padded_size, iv, &ctx)) {
+    session_compute_mac(SESSION_TO_SERVER_LABEL,
+                        sizeof(SESSION_TO_SERVER_LABEL) - 1,
+                        InOut_data,
+                        SESSION_IV_SIZE + padded_size,
+                        InOut_data + SESSION_IV_SIZE + padded_size);
+    *len = (uint16_t)out_size;
+    status = SESSION_ENCRYPTION_OK;
+  } else {
     LOG_ERROR("session_aes_encrypt error_code:%d\n", SESSION_ENCRYPTION_ERROR);
-    return SESSION_ENCRYPTION_ERROR;
+    memzero(InOut_data, out_size);
   }
-
-  if (aes_cbc_encrypt(payload, InOut_data, size, initialization_vector, &ctx) !=
-      EXIT_SUCCESS) {
-    LOG_ERROR("session_aes_encrypt error_code:%d\n", SESSION_ENCRYPTION_ERROR);
-    return SESSION_ENCRYPTION_ERROR;
-  }
-
-  if (aes_cbc_encrypt(last_block,
-                      InOut_data + size,
-                      sizeof(last_block),
-                      initialization_vector,
-                      &ctx) != EXIT_SUCCESS) {
-    LOG_ERROR("session_aes_encrypt error_code:%d\n", SESSION_ENCRYPTION_ERROR);
-    return SESSION_ENCRYPTION_ERROR;
-  }
-
-  size += sizeof(last_block);
-  *len = size;
 
   memzero(&ctx, sizeof(ctx));
-
-  return SESSION_ENCRYPTION_OK;
+  memzero(payload, padded_size);
+  free(payload);
+  return status;
 }
 
 session_error_type_e session_aes_decrypt(uint8_t *InOut_data, uint16_t *len) {
@@ -478,26 +527,57 @@ session_error_type_e session_aes_decrypt(uint8_t *InOut_data, uint16_t *len) {
     return SESSION_INVALID_STATE_ERROR;
   }
 
-  size_t size = *len;
-  uint8_t payload[size];
-  memcpy(payload, InOut_data, size);
-  memzero(InOut_data, size);
+  const size_t size = *len;
+  if (size < SESSION_IV_SIZE + AES_BLOCK_SIZE + SESSION_MAC_SIZE ||
+      0 != (size - SESSION_IV_SIZE - SESSION_MAC_SIZE) % AES_BLOCK_SIZE) {
+    LOG_ERROR("session_aes_decrypt error_code:%d\n", SESSION_DECRYPTION_ERROR);
+    return SESSION_DECRYPTION_ERROR;
+  }
+  const size_t cipher_size = size - SESSION_IV_SIZE - SESSION_MAC_SIZE;
 
+  // nothing is decrypted before the message is authenticated
+  uint8_t mac[SESSION_MAC_SIZE] = {0};
+  session_compute_mac(SESSION_TO_DEVICE_LABEL,
+                      sizeof(SESSION_TO_DEVICE_LABEL) - 1,
+                      InOut_data,
+                      SESSION_IV_SIZE + cipher_size,
+                      mac);
+  if (!session_mac_equal(mac, InOut_data + SESSION_IV_SIZE + cipher_size)) {
+    LOG_ERROR("session_aes_decrypt error_code:%d\n", SESSION_DECRYPTION_ERROR);
+    return SESSION_DECRYPTION_ERROR;
+  }
+
+  uint8_t *plain = malloc(cipher_size);
+  if (NULL == plain) {
+    return SESSION_DECRYPTION_ERROR;
+  }
+  uint8_t iv[SESSION_IV_SIZE] = {0};
+  memcpy(iv, InOut_data, sizeof(iv));
+
+  session_error_type_e status = SESSION_DECRYPTION_ERROR;
   aes_decrypt_ctx ctx = {0};
-
-  if (EXIT_SUCCESS != aes_decrypt_key256(session.session_key, &ctx)) {
-    LOG_ERROR("aes_decrypt_key256 error_code:%d\n", SESSION_DECRYPTION_ERROR);
-    return SESSION_DECRYPTION_ERROR;
+  if (EXIT_SUCCESS == aes_decrypt_key256(session.session_enc_key, &ctx) &&
+      EXIT_SUCCESS ==
+          aes_cbc_decrypt(
+              InOut_data + SESSION_IV_SIZE, plain, cipher_size, iv, &ctx)) {
+    uint8_t pad = plain[cipher_size - 1];
+    bool pad_ok = 0 < pad && AES_BLOCK_SIZE >= pad;
+    for (size_t i = 0; pad_ok && i < pad; i++) {
+      pad_ok = (plain[cipher_size - 1 - i] == pad);
+    }
+    if (pad_ok) {
+      memzero(InOut_data, size);
+      memcpy(InOut_data, plain, cipher_size - pad);
+      *len = (uint16_t)(cipher_size - pad);
+      status = SESSION_DECRYPTION_OK;
+    }
+  }
+  if (SESSION_DECRYPTION_OK != status) {
+    LOG_ERROR("session_aes_decrypt error_code:%d\n", SESSION_DECRYPTION_ERROR);
   }
 
-  if (aes_cbc_decrypt(payload, InOut_data, size, session.session_iv, &ctx) !=
-      EXIT_SUCCESS) {
-    LOG_ERROR("aes_cbc_decrypt error_code:%d\n", SESSION_DECRYPTION_ERROR);
-    return SESSION_DECRYPTION_ERROR;
-  }
-
-  *len = size;
   memzero(&ctx, sizeof(ctx));
-
-  return SESSION_DECRYPTION_OK;
+  memzero(plain, cipher_size);
+  free(plain);
+  return status;
 }
