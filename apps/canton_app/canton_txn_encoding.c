@@ -144,6 +144,30 @@ static inline void encode_int32(int32_t value, uint8_t *buf);
 static inline void encode_int64(int64_t value, uint8_t *buf);
 
 /**
+ * @brief Returns the string, or "" for an absent one
+ * @details Host-supplied strings are decoded as FT_POINTER fields, so an
+ * absent field is NULL. Proto3 treats an absent string as empty, so it is
+ * sized, encoded and compared as "".
+ */
+static const char *cstr(const char *str) {
+  return (NULL == str) ? "" : str;
+}
+
+/**
+ * @brief Size of a dotted name (e.g. a module name) encoded as a count and its
+ * non-empty parts, each as a length-prefixed string
+ */
+static size_t get_encoded_dotted_name_size(const char *name);
+
+/**
+ * @brief Encodes a dotted name as a count and its non-empty parts, each as a
+ * length-prefixed string. Empty parts are skipped, as strtok did before.
+ *
+ * @return size_t Number of bytes written
+ */
+static size_t encode_dotted_name(const char *name, uint8_t *out_buf);
+
+/**
  * @brief Encodes string to out buffer
  *
  * @param str[in] String to encode
@@ -153,21 +177,6 @@ static inline void encode_int64(int64_t value, uint8_t *buf);
  * @return Bool indicating whether successfully written or not
  */
 static bool encode_string(const char *str, uint8_t *out_buf, size_t *out_len);
-
-/**
- * @brief Encodes raw bytes
- * @details length (as int32) + data is encoded
- *
- * @param data[in] Encoding bytes
- * @param len[in] Data length
- * @param out_buf[out] Out buffer
- * @param out_len[out] Total encoded length
- * @returns Bool indicating whether successfully encoded or not
- */
-static bool encode_bytes(const uint8_t *data,
-                         size_t len,
-                         uint8_t *out_buf,
-                         size_t *out_len);
 
 /**
  * @brief Encodes hex string
@@ -377,14 +386,19 @@ static uint8_t *encode_metadata(
  *
  * @param value[in] Reference to @ref canton_value_t instance
  */
-static void parse_display_info(const char *choice_id,
-                               const canton_value_t *chosen_value);
+static bool parse_display_info(const char *choice_id,
+                               const canton_value_t *chosen_value,
+                               bool input_contract,
+                               bool create_node,
+                               bool *recognized);
 
 /*****************************************************************************
  * STATIC VARIABLES
  *****************************************************************************/
 
 const static uint32_t PREPARED_TRANSACTION_HASH_PURPOSE = 0x30000000;
+/// node id used when encoding metadata input contracts (not part of the tree)
+#define INPUT_CONTRACT_NODE_ID (-10)
 const static uint8_t HASHING_SCHEME_VERSION_V2 = 0x02;
 const static uint8_t NODE_ENCODING_VERSION = 0x01;
 const static uint8_t CREATE_NODE_TAG = 0x00;
@@ -419,6 +433,12 @@ const static char *ADMIN_LABEL = "admin";
 const static char *ID_LABEL = "id";
 const static char *DELEGATION_LABEL = "delegation";
 const static char *OWNER_LABEL = "owner";
+const static char *PROVIDER_LABEL = "provider";
+const static char *OPERATOR_LABEL = "operator";
+const static char *META_LABEL = "meta";
+const static char *VALUES_LABEL = "values";
+// key of the transfer memo in the token standard metadata
+const static char *MEMO_KEY = "splice.lfdecentralizedtrust.org/reason";
 
 /*****************************************************************************
  * GLOBAL VARIABLES
@@ -443,21 +463,108 @@ static inline const canton_node_seed_t *get_node_seed_from_node_id(
   return NULL;
 }
 
+/// node ids are decimal strings; anything else must not alias node 0
+static bool parse_node_id(const char *str, int32_t *node_id) {
+  if (NULL == str || '\0' == *str) {
+    return false;
+  }
+  char *end = NULL;
+  long value = strtol(str, &end, 10);
+  if ('\0' != *end || value < 0 || value > INT32_MAX) {
+    return false;
+  }
+  *node_id = (int32_t)value;
+  return true;
+}
+
 static inline const canton_txn_node_hash_t *get_hashed_encoded_node_from_id(
     int32_t node_id) {
   const canton_txn_node_hash_t *node_hashes =
       canton_txn_context->unsigned_txn.txn_node_hashes;
 
-  // TODO: use number of current encoded nodes instead of total nodes
-  // count
-  // WARN: could lead to reading uninit memory
-  for (size_t i = 0; i < canton_txn_context->unsigned_txn.txn_meta.nodes_count;
+  // only entries already parsed and hashed by the device
+  for (size_t i = 0; i < canton_txn_context->unsigned_txn.txn_node_hashes_count;
        i++) {
     if (node_id == node_hashes[i].node_id) {
       return &node_hashes[i];
     }
   }
   return NULL;
+}
+
+/**
+ * Looks up an already hashed node and marks it as used. Every node must be
+ * used exactly once (as a child or as a root) so the signed tree is exactly
+ * the set of nodes that were parsed.
+ */
+static const canton_txn_node_hash_t *reference_hashed_node(int32_t node_id) {
+  canton_txn_node_hash_t *node_hashes =
+      canton_txn_context->unsigned_txn.txn_node_hashes;
+
+  for (size_t i = 0; i < canton_txn_context->unsigned_txn.txn_node_hashes_count;
+       i++) {
+    if (node_id == node_hashes[i].node_id) {
+      if (node_hashes[i].referenced) {
+        return NULL;
+      }
+      node_hashes[i].referenced = true;
+      return &node_hashes[i];
+    }
+  }
+  return NULL;
+}
+
+static bool is_root_node(int32_t node_id) {
+  const canton_sign_txn_transaction_metadata_t *meta =
+      &canton_txn_context->unsigned_txn.txn_meta;
+  for (size_t i = 0; i < meta->roots_count; i++) {
+    int32_t root_id = 0;
+    if (parse_node_id(meta->roots[i], &root_id) && node_id == root_id) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Display info comes only from root nodes (the action the user signs) and from
+ * input contracts (the details of the instruction a root acts on). Child
+ * nodes are consequences of the root and are not shown. At most one
+ * recognized action is accepted from each.
+ */
+static bool collect_display_info(int32_t node_id,
+                                 bool create_node,
+                                 const char *choice_id,
+                                 const canton_value_t *value,
+                                 const char *contract_id) {
+  canton_unsigned_txn *ut_txn = &canton_txn_context->unsigned_txn;
+  bool input_contract = (INPUT_CONTRACT_NODE_ID == node_id);
+  if (!input_contract && !is_root_node(node_id)) {
+    return true;
+  }
+
+  bool recognized = false;
+  if (!parse_display_info(
+          choice_id, value, input_contract, create_node, &recognized)) {
+    return false;
+  }
+  if (!recognized) {
+    return true;
+  }
+
+  uint8_t *count = input_contract ? &ut_txn->input_contract_action_count
+                                  : &ut_txn->root_action_count;
+  char *action_contract_id = input_contract
+                                 ? ut_txn->input_contract_action_contract_id
+                                 : ut_txn->root_action_contract_id;
+  if (0 != *count || NULL == contract_id ||
+      strnlen(contract_id, CANTON_CONTRACT_ID_STR_SIZE_MAX) >=
+          CANTON_CONTRACT_ID_STR_SIZE_MAX) {
+    return false;
+  }
+  (*count)++;
+  strcpy(action_contract_id, contract_id);
+  return true;
 }
 
 static inline void encode_empty(uint8_t *buf) {
@@ -488,6 +595,7 @@ static bool encode_string(const char *str, uint8_t *out_buf, size_t *out_len) {
   //    return false;
   //  }
 
+  str = cstr(str);
   int32_t len = (int32_t)strlen(str);
   encode_int32(len, out_buf);
   memcpy(out_buf + 4, str, len);
@@ -495,23 +603,16 @@ static bool encode_string(const char *str, uint8_t *out_buf, size_t *out_len) {
   return true;
 }
 
-static bool encode_bytes(const uint8_t *data,
-                         size_t len,
-                         uint8_t *out_buf,
-                         size_t *out_len) {
-  encode_int32((int32_t)len, out_buf);
-  memcpy(out_buf + 4, data, len);
-  *out_len = 4 + len;
-  return true;
-}
-
 static bool encode_hex_string(const char *str,
                               uint8_t *out_buf,
                               size_t *out_len) {
-  int32_t tmp_out_len = (int32_t)strlen(str) / 2;
-  uint8_t result[tmp_out_len];
-  hex_string_to_byte_array(str, strlen(str), result);
-  encode_bytes(result, tmp_out_len, out_buf, out_len);
+  // decode straight into out_buf (sized 4 + strlen(str) / 2 by the callers);
+  // only whole hex pairs are decoded
+  str = cstr(str);
+  size_t byte_len = strlen(str) / 2;
+  encode_int32((int32_t)byte_len, out_buf);
+  hex_string_to_byte_array(str, byte_len * 2, out_buf + 4);
+  *out_len = 4 + byte_len;
   return true;
 }
 
@@ -541,7 +642,7 @@ size_t get_encoded_value_size(const canton_value_t *value) {
       break;
     }
     case CANTON_VALUE_NUMERIC_TAG: {
-      return 1 + 4 + strlen(value->numeric);
+      return 1 + 4 + strlen(cstr(value->numeric));
       break;
     }
     case CANTON_VALUE_TIMESTAMP_TAG: {
@@ -553,15 +654,15 @@ size_t get_encoded_value_size(const canton_value_t *value) {
       break;
     }
     case CANTON_VALUE_PARTY_TAG: {
-      return 1 + 4 + strlen(value->party);
+      return 1 + 4 + strlen(cstr(value->party));
       break;
     }
     case CANTON_VALUE_TEXT_TAG: {
-      return 1 + 4 + strlen(value->text);
+      return 1 + 4 + strlen(cstr(value->text));
       break;
     }
     case CANTON_VALUE_CONTRACT_ID_TAG: {
-      return 1 + 4 + (int32_t)(strlen(value->contract_id) / 2);
+      return 1 + 4 + (int32_t)(strlen(cstr(value->contract_id)) / 2);
       break;
     }
     case CANTON_VALUE_OPTIONAL_TAG: {
@@ -580,7 +681,7 @@ size_t get_encoded_value_size(const canton_value_t *value) {
     case CANTON_VALUE_TEXT_MAP_TAG: {
       size_t total_size = 1 + 4;
       for (size_t i = 0; i < value->text_map->entries_count; i++) {
-        total_size += 4 + strlen(value->text_map->entries[i].key);
+        total_size += 4 + strlen(cstr(value->text_map->entries[i].key));
         total_size += get_encoded_value_size(value->text_map->entries[i].value);
       }
       return total_size;
@@ -600,7 +701,7 @@ size_t get_encoded_value_size(const canton_value_t *value) {
       for (size_t i = 0; i < value->record->fields_count; i++) {
         // optional label field
         total_size += 1;    // flag
-        size_t label_size = strlen(value->record->fields[i].label);
+        size_t label_size = strlen(cstr(value->record->fields[i].label));
         if (0 < label_size) {
           total_size += 4 + label_size;
         }
@@ -621,7 +722,7 @@ size_t get_encoded_value_size(const canton_value_t *value) {
       }
 
       // constructor string
-      total_size += 4 + strlen(value->variant->constructor);
+      total_size += 4 + strlen(cstr(value->variant->constructor));
 
       // sub value
       total_size += get_encoded_value_size(value->variant->value);
@@ -638,7 +739,7 @@ size_t get_encoded_value_size(const canton_value_t *value) {
       }
 
       // constructor
-      total_size += 4 + strlen(value->enum_t.constructor);
+      total_size += 4 + strlen(cstr(value->enum_t.constructor));
 
       return total_size;
     }
@@ -662,27 +763,48 @@ size_t get_encoded_value_size(const canton_value_t *value) {
   return 0;
 }
 
+static size_t get_encoded_dotted_name_size(const char *name) {
+  size_t total_size = 4;    // count
+  const char *part = cstr(name);
+  while ('\0' != *part) {
+    size_t len = strcspn(part, ".");
+    if (0 < len) {
+      total_size += 4 + len;
+    }
+    part += len;
+    if ('.' == *part) {
+      part++;
+    }
+  }
+  return total_size;
+}
+
+static size_t encode_dotted_name(const char *name, uint8_t *out_buf) {
+  size_t offset = 4;    // count is written last
+  int32_t count = 0;
+  const char *part = cstr(name);
+  while ('\0' != *part) {
+    size_t len = strcspn(part, ".");
+    if (0 < len) {
+      encode_int32((int32_t)len, out_buf + offset);
+      memcpy(out_buf + offset + 4, part, len);
+      offset += 4 + len;
+      count++;
+    }
+    part += len;
+    if ('.' == *part) {
+      part++;
+    }
+  }
+  encode_int32(count, out_buf);
+  return offset;
+}
+
 size_t get_encoded_identifier_size(const canton_identifier_t *ident) {
   size_t total_size = 0;
-  total_size += 4 + strlen(ident->package_id);
-
-  total_size += 4;    // count
-  char *module_copy = strdup(ident->module_name);
-  char *part = strtok(module_copy, ".");
-  while (part != NULL) {
-    total_size += 4 + strlen(part);
-    part = strtok(NULL, ".");
-  }
-  free(module_copy);
-
-  total_size += 4;    // count
-  char *entity_copy = strdup(ident->entity_name);
-  part = strtok(entity_copy, ".");
-  while (part != NULL) {
-    total_size += 4 + strlen(part);
-    part = strtok(NULL, ".");
-  }
-  free(entity_copy);
+  total_size += 4 + strlen(cstr(ident->package_id));
+  total_size += get_encoded_dotted_name_size(ident->module_name);
+  total_size += get_encoded_dotted_name_size(ident->entity_name);
   return total_size;
 }
 
@@ -694,16 +816,16 @@ static size_t get_encoded_fetch_node_size(const canton_fetch_t *node,
   total_buf_size += 1;
 
   // lf_version: 4 + strlen() : string
-  total_buf_size += 4 + strlen(node->lf_version);
+  total_buf_size += 4 + strlen(cstr(node->lf_version));
 
   // fetch node tag ; 1 byte: 0x02
   total_buf_size += 1;
 
   // contract_id: 4 + strlen()/2 : hex string
-  total_buf_size += 4 + (int)strlen(node->contract_id) / 2;
+  total_buf_size += 4 + (int)strlen(cstr(node->contract_id)) / 2;
 
   // package_name: 4 + strlen() : string
-  total_buf_size += 4 + strlen(node->package_name);
+  total_buf_size += 4 + strlen(cstr(node->package_name));
 
   // template_id: get_encoded_identifier_size
   total_buf_size += get_encoded_identifier_size(&node->template_id);
@@ -714,7 +836,7 @@ static size_t get_encoded_fetch_node_size(const canton_fetch_t *node,
   // signatories: strings
   for (size_t i = 0; i < node->signatories_count; i++) {
     // 4 + strlen() : strings
-    total_buf_size += 4 + strlen(node->signatories[i]);
+    total_buf_size += 4 + strlen(cstr(node->signatories[i]));
   }
 
   // stakeholders: 4 bytes : int32
@@ -723,7 +845,7 @@ static size_t get_encoded_fetch_node_size(const canton_fetch_t *node,
   // stakeholders: strings
   for (size_t i = 0; i < node->stakeholders_count; i++) {
     // 4 + strlen() : strings
-    total_buf_size += 4 + strlen(node->stakeholders[i]);
+    total_buf_size += 4 + strlen(cstr(node->stakeholders[i]));
   }
 
   // interface_id: `optional` flag
@@ -739,7 +861,7 @@ static size_t get_encoded_fetch_node_size(const canton_fetch_t *node,
   // acting_parties: strings
   for (size_t i = 0; i < node->acting_parties_count; i++) {
     // 4 + strlen() : strings
-    total_buf_size += 4 + strlen(node->acting_parties[i]);
+    total_buf_size += 4 + strlen(cstr(node->acting_parties[i]));
   }
 
   return total_buf_size;
@@ -753,7 +875,7 @@ static size_t get_encoded_exercise_node_size(const canton_exercise_t *node,
   total_buf_size += 1;
 
   // lf_version: 4 + strlen() : string
-  total_buf_size += 4 + strlen(node->lf_version);
+  total_buf_size += 4 + strlen(cstr(node->lf_version));
 
   // create node tag ; 1 byte: 0x01
   total_buf_size += 1;
@@ -761,15 +883,16 @@ static size_t get_encoded_exercise_node_size(const canton_exercise_t *node,
   // hash of seed
   const canton_node_seed_t *seed = get_node_seed_from_node_id(node_id);
   if (seed == NULL) {
-    return -1;
+    // an exercise node must have a seed; 0 makes the encoder fail
+    return 0;
   }
   total_buf_size += seed->seed.size;
 
   // contract_id: 4 + strlen()/2 : hex string
-  total_buf_size += 4 + (int32_t)strlen(node->contract_id) / 2;
+  total_buf_size += 4 + (int32_t)strlen(cstr(node->contract_id)) / 2;
 
   // package_name: 4 + strlen() : string
-  total_buf_size += 4 + strlen(node->package_name);
+  total_buf_size += 4 + strlen(cstr(node->package_name));
 
   // template_id: get_encoded_identifier_size
   total_buf_size += get_encoded_identifier_size(&node->template_id);
@@ -780,7 +903,7 @@ static size_t get_encoded_exercise_node_size(const canton_exercise_t *node,
   // signatories: strings
   for (size_t i = 0; i < node->signatories_count; i++) {
     // 4 + strlen() : strings
-    total_buf_size += 4 + strlen(node->signatories[i]);
+    total_buf_size += 4 + strlen(cstr(node->signatories[i]));
   }
 
   // stakeholders: 4 bytes : int32
@@ -789,7 +912,7 @@ static size_t get_encoded_exercise_node_size(const canton_exercise_t *node,
   // stakeholders: strings
   for (size_t i = 0; i < node->stakeholders_count; i++) {
     // 4 + strlen() : strings
-    total_buf_size += 4 + strlen(node->stakeholders[i]);
+    total_buf_size += 4 + strlen(cstr(node->stakeholders[i]));
   }
 
   // acting_parties: 4 bytes: int32
@@ -798,7 +921,7 @@ static size_t get_encoded_exercise_node_size(const canton_exercise_t *node,
   // acting_parties: strings
   for (size_t i = 0; i < node->acting_parties_count; i++) {
     // 4 + strlen() : strings
-    total_buf_size += 4 + strlen(node->acting_parties[i]);
+    total_buf_size += 4 + strlen(cstr(node->acting_parties[i]));
   }
 
   // interface_id: `optional` flag
@@ -809,7 +932,7 @@ static size_t get_encoded_exercise_node_size(const canton_exercise_t *node,
   }
 
   // 4 + strlen() : strings
-  total_buf_size += 4 + strlen(node->choice_id);
+  total_buf_size += 4 + strlen(cstr(node->choice_id));
 
   //  chosen_value: Value type
   total_buf_size += get_encoded_value_size(node->chosen_value);
@@ -831,7 +954,7 @@ static size_t get_encoded_exercise_node_size(const canton_exercise_t *node,
   // choice_observers: strings
   for (size_t i = 0; i < node->choice_observers_count; i++) {
     // 4 + strlen() : strings
-    total_buf_size += 4 + strlen(node->choice_observers[i]);
+    total_buf_size += 4 + strlen(cstr(node->choice_observers[i]));
   }
 
   // children_count: int32
@@ -853,7 +976,7 @@ static size_t get_encoded_create_node_size(const canton_create_t *node,
   total_buf_size += 1;
 
   // lf_version: 4 + strlen() : string
-  total_buf_size += 4 + strlen(node->lf_version);
+  total_buf_size += 4 + strlen(cstr(node->lf_version));
 
   // create node tag ; 1 byte: 0x00
   total_buf_size += 1;
@@ -866,10 +989,10 @@ static size_t get_encoded_create_node_size(const canton_create_t *node,
   }
 
   // contract_id: 4 + strlen()/2 : hex string
-  total_buf_size += 4 + (int)strlen(node->contract_id) / 2;
+  total_buf_size += 4 + (int)strlen(cstr(node->contract_id)) / 2;
 
   // package_name: 4 + strlen() : string
-  total_buf_size += 4 + strlen(node->package_name);
+  total_buf_size += 4 + strlen(cstr(node->package_name));
 
   // template_id: get_encoded_identifier_size
   total_buf_size += get_encoded_identifier_size(&node->template_id);
@@ -883,7 +1006,7 @@ static size_t get_encoded_create_node_size(const canton_create_t *node,
   // signatories: strings
   for (size_t i = 0; i < node->signatories_count; i++) {
     // 4 + strlen() : strings
-    total_buf_size += 4 + strlen(node->signatories[i]);
+    total_buf_size += 4 + strlen(cstr(node->signatories[i]));
   }
 
   // stakeholders: 4 bytes : int32
@@ -892,7 +1015,7 @@ static size_t get_encoded_create_node_size(const canton_create_t *node,
   // stakeholders: strings
   for (size_t i = 0; i < node->stakeholders_count; i++) {
     // 4 + strlen() : strings
-    total_buf_size += 4 + strlen(node->stakeholders[i]);
+    total_buf_size += 4 + strlen(cstr(node->stakeholders[i]));
   }
 
   return total_buf_size;
@@ -932,20 +1055,20 @@ static size_t get_encoded_metadata_size(
   // calc: submitter_info.act_as : strings
   for (size_t i = 0; i < metadata->submitter_info.act_as_count; i++) {
     // 4 + strlen() : strings
-    total_buf_size += 4 + strlen(metadata->submitter_info.act_as[i]);
+    total_buf_size += 4 + strlen(cstr(metadata->submitter_info.act_as[i]));
   }
 
   // calc: submitter_info.command_id : 4 + strlen() : string
-  total_buf_size += 4 + strlen(metadata->submitter_info.command_id);
+  total_buf_size += 4 + strlen(cstr(metadata->submitter_info.command_id));
 
   // calc: transaction_uuid : 1 + strlen() : string
-  total_buf_size += 4 + strlen(metadata->transaction_uuid);
+  total_buf_size += 4 + strlen(cstr(metadata->transaction_uuid));
 
   // calc: mediator_group : 4 : int32
   total_buf_size += 4;
 
   // calc: synchronizer_id : 4 + strlen() : string
-  total_buf_size += 4 + strlen(metadata->synchronizer_id);
+  total_buf_size += 4 + strlen(cstr(metadata->synchronizer_id));
 
   // calc: min_ledger_effective_time
   total_buf_size += 1;    // optional flag
@@ -1084,7 +1207,7 @@ static void encode_value(const canton_value_t *value, uint8_t *buf) {
         // optional label
         *(buf + offset) = 0x00;
         offset += 1;
-        if (0 < strlen(field->label)) {
+        if (0 < strlen(cstr(field->label))) {
           *(buf + offset - 1) = 0x01;
           size_t tmp = 0;
           encode_string(field->label, buf + offset, &tmp);
@@ -1166,65 +1289,11 @@ static void encode_value(const canton_value_t *value, uint8_t *buf) {
 static void encode_identifier(const canton_identifier_t *ident,
                               uint8_t *out_buf,
                               size_t *out_len) {
-  // encode package id
-  size_t tmp_offset = 0;
-  *out_len = 0;
-  encode_string(ident->package_id, out_buf, &tmp_offset);
-  *out_len += tmp_offset;
-
-  // count number of divided parts
-  size_t count = 0;
-  char *module_copy = strdup(ident->module_name);
-  char *part = strtok(module_copy, ".");
-  while (part != NULL) {
-    count++;
-    part = strtok(NULL, ".");
-  }
-  free(module_copy);
-
-  // encode count
-  encode_int32((int32_t)count, out_buf + tmp_offset);
-  tmp_offset += 4;
-  *out_len += 4;
-
-  // encode individual strings
-  module_copy = strdup(ident->module_name);
-  part = strtok(module_copy, ".");
-  while (part != NULL) {
-    size_t loop_offset = 0;
-    encode_string(part, out_buf + tmp_offset, &loop_offset);
-    tmp_offset += loop_offset;
-    *out_len += loop_offset;
-    part = strtok(NULL, ".");
-  }
-  free(module_copy);
-
-  // count number of divided parts
-  count = 0;
-  char *entity_copy = strdup(ident->entity_name);
-  part = strtok(entity_copy, ".");
-  while (part != NULL) {
-    count++;
-    part = strtok(NULL, ".");
-  }
-  free(entity_copy);
-
-  // encode count
-  encode_int32((int32_t)count, out_buf + tmp_offset);
-  tmp_offset += 4;
-  *out_len += 4;
-
-  entity_copy = strdup(ident->entity_name);
-  part = strtok(entity_copy, ".");
-  while (part != NULL) {
-    size_t loop_offset = 0;
-    encode_string(part, out_buf + tmp_offset, &loop_offset);
-    tmp_offset += loop_offset;
-    *out_len += loop_offset;
-    part = strtok(NULL, ".");
-  }
-
-  free(entity_copy);
+  size_t offset = 0;
+  encode_string(ident->package_id, out_buf, &offset);
+  offset += encode_dotted_name(ident->module_name, out_buf + offset);
+  offset += encode_dotted_name(ident->entity_name, out_buf + offset);
+  *out_len = offset;
 }
 
 static uint8_t *encode_fetch_node(const canton_fetch_t *node,
@@ -1232,6 +1301,9 @@ static uint8_t *encode_fetch_node(const canton_fetch_t *node,
                                   size_t *out_len) {
   *out_len = get_encoded_fetch_node_size(node, node_id);
   uint8_t *buf = (uint8_t *)malloc(*out_len);
+  if (!buf) {
+    return NULL;
+  }
   size_t offset = 0;
   size_t tmp_len = 0;
 
@@ -1305,7 +1377,13 @@ static uint8_t *encode_exercise_node(const canton_exercise_t *node,
                                      int32_t node_id,
                                      size_t *out_len) {
   *out_len = get_encoded_exercise_node_size(node, node_id);
+  if (0 == *out_len) {
+    return NULL;
+  }
   uint8_t *buf = (uint8_t *)malloc(*out_len);
+  if (!buf) {
+    return NULL;
+  }
   size_t offset = 0;
   size_t tmp_len = 0;
 
@@ -1390,7 +1468,14 @@ static uint8_t *encode_exercise_node(const canton_exercise_t *node,
   // we would want to extract amount, receiver address right before encoding
   // them. They are stored in exersie node's chosen_value field.
 
-  parse_display_info(node->choice_id, node->chosen_value);
+  if (!collect_display_info(node_id,
+                            false,
+                            node->choice_id,
+                            node->chosen_value,
+                            node->contract_id)) {
+    free(buf);
+    return NULL;
+  }
 
   tmp_len = get_encoded_value_size(node->chosen_value);
   encode_value(node->chosen_value, (buf + offset));
@@ -1429,15 +1514,17 @@ static uint8_t *encode_exercise_node(const canton_exercise_t *node,
   // chidren: sha256 hash of encoded nodes with children ids
   for (size_t i = 0; i < node->children_count; i++) {
     // hash: 32 bytes
-    int32_t node_id = strtol(node->children[i], NULL, 10);
-    const canton_txn_node_hash_t *node =
-        get_hashed_encoded_node_from_id(node_id);
+    int32_t node_id = 0;
+    const canton_txn_node_hash_t *child_hash =
+        parse_node_id(node->children[i], &node_id)
+            ? reference_hashed_node(node_id)
+            : NULL;
 
-    if (NULL == node) {
+    if (NULL == child_hash) {
       free(buf);
       return NULL;
     }
-    encode_hash(node->hash, SHA256_DIGEST_LENGTH, buf + offset);
+    encode_hash(child_hash->hash, SHA256_DIGEST_LENGTH, buf + offset);
     offset += SHA256_DIGEST_LENGTH;
   }
   return buf;
@@ -1446,6 +1533,12 @@ static uint8_t *encode_exercise_node(const canton_exercise_t *node,
 static uint8_t *encode_create_node(const canton_create_t *node,
                                    int32_t node_id,
                                    size_t *out_len) {
+  // the size always counts the template id, so a create node without one
+  // would leave unwritten (uninitialised) bytes in the hashed buffer
+  if (!node->has_template_id) {
+    *out_len = 0;
+    return NULL;
+  }
   *out_len = get_encoded_create_node_size(node, node_id);
   uint8_t *buf = (uint8_t *)malloc(*out_len);
   if (!buf) {
@@ -1489,7 +1582,14 @@ static uint8_t *encode_create_node(const canton_create_t *node,
     encode_identifier(&node->template_id, (buf + offset), &tmp_len);
     offset += tmp_len;
 
-    parse_display_info(node->template_id.entity_name, node->argument);
+    if (!collect_display_info(node_id,
+                              true,
+                              node->template_id.entity_name,
+                              node->argument,
+                              node->contract_id)) {
+      free(buf);
+      return NULL;
+    }
   }
 
   // argument: value
@@ -1525,6 +1625,9 @@ static uint8_t *encode_rollback_node(const canton_rollback_t *node,
   *out_len = get_encoded_rollback_node_size(node, node_id);
 
   uint8_t *buf = (uint8_t *)malloc(*out_len);
+  if (!buf) {
+    return NULL;
+  }
   size_t offset = 0;
 
   // NODE_ENCODING_VERSION: 1 byte
@@ -1542,16 +1645,18 @@ static uint8_t *encode_rollback_node(const canton_rollback_t *node,
   // chidren: sha256 hash of encoded nodes with children ids
   for (size_t i = 0; i < node->children_count; i++) {
     // hash: 32 bytes
-    int32_t node_id = strtol(node->children[i], NULL, 10);
-    const canton_txn_node_hash_t *node =
-        get_hashed_encoded_node_from_id(node_id);
+    int32_t node_id = 0;
+    const canton_txn_node_hash_t *child_hash =
+        parse_node_id(node->children[i], &node_id)
+            ? reference_hashed_node(node_id)
+            : NULL;
 
-    if (NULL == node) {
+    if (NULL == child_hash) {
       free(buf);
       return NULL;
     }
 
-    encode_hash(node->hash, SHA256_DIGEST_LENGTH, buf + offset);
+    encode_hash(child_hash->hash, SHA256_DIGEST_LENGTH, buf + offset);
     offset += SHA256_DIGEST_LENGTH;
   }
 
@@ -1561,8 +1666,11 @@ static uint8_t *encode_rollback_node(const canton_rollback_t *node,
 static uint8_t *encode_node_v1(const canton_node_t *node,
                                char *node_id,
                                size_t *out_len) {
-  int32_t node_id_l = strtol(node_id, NULL, 10);
   *out_len = 0;
+  if (NULL == node_id) {
+    return NULL;
+  }
+  int32_t node_id_l = strtol(node_id, NULL, 10);
   switch (node->which_node_type) {
     case CANTON_NODE_CREATE_TAG: {
       return encode_create_node(&node->create, node_id_l, out_len);
@@ -1601,6 +1709,9 @@ static uint8_t *encode_metadata(
     size_t *out_len) {
   *out_len = get_encoded_metadata_size(metadata);
   uint8_t *buf = (uint8_t *)malloc(*out_len);
+  if (!buf) {
+    return NULL;
+  }
   size_t offset = 0;
   size_t tmp_len = 0;
 
@@ -1650,12 +1761,122 @@ static uint8_t *encode_metadata(
   return buf;
 }
 
-static void parse_display_info_from_transfer_record(
+static bool copy_display_string(char *dst, size_t dst_size, const char *src) {
+  // displayed strings (party ids, amounts, instrument ids) are host supplied
+  // (FT_POINTER) with no decode-time bound; a string that does not fit is
+  // rejected rather than truncated
+  if (NULL == src) {
+    return false;
+  }
+  size_t len = strnlen(src, dst_size);
+  if (len >= dst_size) {
+    return false;
+  }
+  memcpy(dst, src, len + 1);
+  return true;
+}
+
+/// fields read for display, tracked per record by claim_display_field
+enum {
+  DISPLAY_FIELD_TRANSFER = 1 << 0,
+  DISPLAY_FIELD_SENDER = 1 << 1,
+  DISPLAY_FIELD_RECEIVER = 1 << 2,
+  DISPLAY_FIELD_AMOUNT = 1 << 3,
+  DISPLAY_FIELD_START_TIME = 1 << 4,
+  DISPLAY_FIELD_EXPIRY_TIME = 1 << 5,
+  DISPLAY_FIELD_INSTRUMENT_ID = 1 << 6,
+  DISPLAY_FIELD_META = 1 << 7,
+  DISPLAY_FIELD_ID = 1 << 8,
+  DISPLAY_FIELD_ADMIN = 1 << 9,
+  DISPLAY_FIELD_PROVIDER = 1 << 10,
+  DISPLAY_FIELD_DELEGATION = 1 << 11,
+  DISPLAY_FIELD_OWNER = 1 << 12,
+  DISPLAY_FIELD_OPERATOR = 1 << 13,
+};
+
+/**
+ * A field read for display may appear only once in its record, and only with
+ * its expected type: a second copy would replace the value shown, and a copy
+ * of another type would be signed without being shown.
+ */
+static bool claim_display_field(const canton_value_t *value,
+                                pb_size_t expected_tag,
+                                uint16_t *seen,
+                                uint16_t field) {
+  if (expected_tag != value->which_sum || 0 != (*seen & field)) {
+    return false;
+  }
+  *seen |= field;
+  return true;
+}
+
+/**
+ * Formats the memo for display: in full up to CANTON_MEMO_DISPLAY_FULL_MAX
+ * chars, else its first CANTON_MEMO_DISPLAY_PREFIX chars and the count of the
+ * hidden ones, so an appended tail still changes what is shown. Chars that
+ * are not printable ASCII are shown as '?'.
+ */
+static void set_memo_display(canton_txn_display_info_t *display_info,
+                             const char *memo) {
+  size_t len = strlen(memo);
+  size_t shown =
+      (len <= CANTON_MEMO_DISPLAY_FULL_MAX) ? len : CANTON_MEMO_DISPLAY_PREFIX;
+
+  memzero(display_info->memo_display, sizeof(display_info->memo_display));
+  for (size_t i = 0; i < shown; i++) {
+    unsigned char c = (unsigned char)memo[i];
+    display_info->memo_display[i] = (c >= 0x20 && c < 0x7f) ? (char)c : '?';
+  }
+  if (shown < len) {
+    snprintf(display_info->memo_display + shown,
+             sizeof(display_info->memo_display) - shown,
+             "... (+%lu chars)",
+             (unsigned long)(len - shown));
+  }
+  display_info->has_memo = (0 < len);
+}
+
+/**
+ * Reads the memo from the transfer metadata record (meta.values[MEMO_KEY]).
+ * A memo key given twice is rejected, as only one of the values could be shown.
+ */
+static bool parse_memo_from_meta_record(
+    const canton_record_t *meta_record,
+    canton_txn_display_info_t *display_info) {
+  bool memo_seen = false;
+  for (size_t i = 0; i < meta_record->fields_count; i++) {
+    const canton_record_field_t *meta_field = &meta_record->fields[i];
+    const canton_value_t *meta_value = meta_field->value;
+    if (!meta_value || 0 != strcmp(cstr(meta_field->label), VALUES_LABEL) ||
+        CANTON_VALUE_TEXT_MAP_TAG != meta_value->which_sum ||
+        !meta_value->text_map) {
+      continue;
+    }
+
+    const canton_text_map_t *values = meta_value->text_map;
+    for (size_t j = 0; j < values->entries_count; j++) {
+      const canton_text_map_entry_t *entry = &values->entries[j];
+      if (0 != strcmp(cstr(entry->key), MEMO_KEY)) {
+        continue;
+      }
+      if (memo_seen || !entry->value ||
+          CANTON_VALUE_TEXT_TAG != entry->value->which_sum) {
+        return false;
+      }
+      memo_seen = true;
+      set_memo_display(display_info, cstr(entry->value->text));
+    }
+  }
+  return true;
+}
+
+static bool parse_display_info_from_transfer_record(
     const canton_record_t *record,
     canton_txn_display_info_t *display_info) {
   if (!record || !display_info) {
-    return;
+    return true;
   }
+  uint16_t seen = 0;
   for (size_t i = 0; i < record->fields_count; i++) {
     canton_record_field_t *transfer_field = &record->fields[i];
     canton_value_t *transfer_value = transfer_field->value;
@@ -1664,12 +1885,19 @@ static void parse_display_info_from_transfer_record(
       continue;
     }
 
-    if (strcmp(transfer_field->label, TRANSFER_LABEL) == 0) {
-      if (CANTON_VALUE_RECORD_TAG != transfer_value->which_sum) {
-        continue;
+    if (strcmp(cstr(transfer_field->label), TRANSFER_LABEL) == 0) {
+      if (!claim_display_field(transfer_value,
+                               CANTON_VALUE_RECORD_TAG,
+                               &seen,
+                               DISPLAY_FIELD_TRANSFER) ||
+          !transfer_value->record) {
+        return false;
       }
 
       display_info->start_time = display_info->expiry_time = 0;
+      display_info->has_memo = false;
+      memzero(display_info->memo_display, sizeof(display_info->memo_display));
+      uint16_t transfer_seen = 0;
 
       canton_record_t *transfer_record = transfer_value->record;
       for (size_t j = 0; j < transfer_record->fields_count; j++) {
@@ -1680,37 +1908,65 @@ static void parse_display_info_from_transfer_record(
           continue;
         }
 
-        if (strcmp(display_field->label, SENDER_LABEL) == 0) {
-          if (CANTON_VALUE_PARTY_TAG != display_value->which_sum) {
-            continue;
+        if (strcmp(cstr(display_field->label), SENDER_LABEL) == 0) {
+          if (!claim_display_field(display_value,
+                                   CANTON_VALUE_PARTY_TAG,
+                                   &transfer_seen,
+                                   DISPLAY_FIELD_SENDER) ||
+              !copy_display_string(display_info->sender_party_id,
+                                   sizeof(display_info->sender_party_id),
+                                   display_value->party)) {
+            return false;
           }
-          strcpy(display_info->sender_party_id, display_value->party);
 
-        } else if (strcmp(display_field->label, RECEIVER_LABEL) == 0) {
-          if (CANTON_VALUE_PARTY_TAG != display_value->which_sum) {
-            continue;
+        } else if (strcmp(cstr(display_field->label), RECEIVER_LABEL) == 0) {
+          if (!claim_display_field(display_value,
+                                   CANTON_VALUE_PARTY_TAG,
+                                   &transfer_seen,
+                                   DISPLAY_FIELD_RECEIVER) ||
+              !copy_display_string(display_info->receiver_party_id,
+                                   sizeof(display_info->receiver_party_id),
+                                   display_value->party)) {
+            return false;
           }
-          strcpy(display_info->receiver_party_id, display_value->party);
 
-        } else if (strcmp(display_field->label, AMOUNT_LABEL) == 0) {
-          if (CANTON_VALUE_NUMERIC_TAG != display_value->which_sum) {
-            continue;
+        } else if (strcmp(cstr(display_field->label), AMOUNT_LABEL) == 0) {
+          // reject what does not fit instead of showing a truncated amount
+          if (!claim_display_field(display_value,
+                                   CANTON_VALUE_NUMERIC_TAG,
+                                   &transfer_seen,
+                                   DISPLAY_FIELD_AMOUNT) ||
+              !copy_display_string(display_info->amount,
+                                   sizeof(display_info->amount),
+                                   display_value->numeric)) {
+            return false;
           }
-          strcpy(display_info->amount, display_value->numeric);
-        } else if (strcmp(display_field->label, START_TIME_LABEL) == 0) {
-          if (CANTON_VALUE_TIMESTAMP_TAG != display_value->which_sum) {
-            continue;
+        } else if (strcmp(cstr(display_field->label), START_TIME_LABEL) == 0) {
+          if (!claim_display_field(display_value,
+                                   CANTON_VALUE_TIMESTAMP_TAG,
+                                   &transfer_seen,
+                                   DISPLAY_FIELD_START_TIME)) {
+            return false;
           }
           display_info->start_time = display_value->timestamp;
-        } else if (strcmp(display_field->label, EXPIRY_TIME_LABEL) == 0) {
-          if (CANTON_VALUE_TIMESTAMP_TAG != display_value->which_sum) {
-            continue;
+        } else if (strcmp(cstr(display_field->label), EXPIRY_TIME_LABEL) == 0) {
+          if (!claim_display_field(display_value,
+                                   CANTON_VALUE_TIMESTAMP_TAG,
+                                   &transfer_seen,
+                                   DISPLAY_FIELD_EXPIRY_TIME)) {
+            return false;
           }
           display_info->expiry_time = display_value->timestamp;
-        } else if (strcmp(display_field->label, INSTRUMENT_ID_LABEL) == 0) {
-          if (CANTON_VALUE_RECORD_TAG != display_value->which_sum) {
-            continue;
+        } else if (strcmp(cstr(display_field->label), INSTRUMENT_ID_LABEL) ==
+                   0) {
+          if (!claim_display_field(display_value,
+                                   CANTON_VALUE_RECORD_TAG,
+                                   &transfer_seen,
+                                   DISPLAY_FIELD_INSTRUMENT_ID) ||
+              !display_value->record) {
+            return false;
           }
+          uint16_t instrument_seen = 0;
           canton_record_t *instrument_record = display_value->record;
           for (size_t k = 0; k < instrument_record->fields_count; k++) {
             canton_record_field_t *instrument_field =
@@ -1720,24 +1976,48 @@ static void parse_display_info_from_transfer_record(
               continue;
             }
 
-            if (strcmp(instrument_field->label, ID_LABEL) == 0) {
-              if (CANTON_VALUE_TEXT_TAG != instrument_value->which_sum) {
-                continue;
+            if (strcmp(cstr(instrument_field->label), ID_LABEL) == 0) {
+              // a truncated id would be whitelisted and shown as another one
+              if (!claim_display_field(instrument_value,
+                                       CANTON_VALUE_TEXT_TAG,
+                                       &instrument_seen,
+                                       DISPLAY_FIELD_ID) ||
+                  !copy_display_string(display_info->instrument.id,
+                                       sizeof(display_info->instrument.id),
+                                       instrument_value->text)) {
+                return false;
               }
-              strcpy(display_info->instrument.id, instrument_value->text);
-            } else if (strcmp(instrument_field->label, ADMIN_LABEL) == 0) {
-              if (CANTON_VALUE_PARTY_TAG != instrument_value->which_sum) {
-                continue;
+            } else if (strcmp(cstr(instrument_field->label), ADMIN_LABEL) ==
+                       0) {
+              if (!claim_display_field(instrument_value,
+                                       CANTON_VALUE_PARTY_TAG,
+                                       &instrument_seen,
+                                       DISPLAY_FIELD_ADMIN) ||
+                  !copy_display_string(display_info->instrument.admin,
+                                       sizeof(display_info->instrument.admin),
+                                       instrument_value->party)) {
+                return false;
               }
-              strcpy(display_info->instrument.admin, instrument_value->party);
             }
           }
+        } else if (strcmp(cstr(display_field->label), META_LABEL) == 0) {
+          // a second metadata record could carry a memo that is not shown
+          if (!claim_display_field(display_value,
+                                   CANTON_VALUE_RECORD_TAG,
+                                   &transfer_seen,
+                                   DISPLAY_FIELD_META) ||
+              !display_value->record) {
+            return false;
+          }
+          if (!parse_memo_from_meta_record(display_value->record,
+                                           display_info)) {
+            return false;
+          }
         }
-
-        // TODO: Parse other fields as well like meta->memo
       }
     }
   }
+  return true;
 }
 
 /**
@@ -1751,14 +2031,38 @@ static bool is_transfer_instruction_entity(const char *entity_name) {
          strcmp(entity_name, CANTON_TOKEN_TRANSFER_INSTRUCTION) == 0;
 }
 
-static void parse_display_info(const char *choice_id,
-                               const canton_value_t *chosen_value) {
+static bool parse_display_info(const char *choice_id,
+                               const canton_value_t *chosen_value,
+                               bool input_contract,
+                               bool create_node,
+                               bool *recognized) {
+  *recognized = false;
   if (!choice_id || !chosen_value) {
-    return;
+    return true;
   }
 
-  if (CANTON_VALUE_RECORD_TAG != chosen_value->which_sum) {
-    return;
+  // input contracts only supply the details of a transfer instruction; they
+  // never decide what the transaction does
+  bool instruction = is_transfer_instruction_entity(choice_id);
+  if (input_contract) {
+    if (!instruction) {
+      return true;
+    }
+  } else {
+    // a root create node only makes a contract (the proposals), a root
+    // exercise node acts on one (transfer, tap, accept...). A name used by a
+    // node of the other kind is not recognized, so the node is not shown as
+    // that action.
+    bool proposal = 0 == strcmp(choice_id, PREAPPROVAL_CHOICE_ID) ||
+                    0 == strcmp(choice_id, MERGE_DELEGATION_PROPOSAL_CHOICE_ID);
+    if (instruction || create_node != proposal) {
+      return true;
+    }
+  }
+
+  if (CANTON_VALUE_RECORD_TAG != chosen_value->which_sum ||
+      !chosen_value->record) {
+    return true;
   }
   canton_txn_display_info_t *display_info =
       &canton_txn_context->unsigned_txn.txn_display_info;
@@ -1766,11 +2070,14 @@ static void parse_display_info(const char *choice_id,
   canton_record_t *record = chosen_value->record;
   // for send, compare choice_id with TransferFactory_Transfer
   if (strcmp(choice_id, TRANSFER_CHOICE_ID) == 0) {
+    *recognized = true;
     display_info->txn_type = CANTON_TXN_TYPE_TRANSFER;
-    parse_display_info_from_transfer_record(record, display_info);
+    return parse_display_info_from_transfer_record(record, display_info);
   } else if (strcmp(choice_id, TAP_CHOICE_ID) == 0) {
+    *recognized = true;
     display_info->txn_type = CANTON_TXN_TYPE_TAP;
 
+    uint16_t seen = 0;
     for (size_t i = 0; i < record->fields_count; i++) {
       canton_record_field_t *tap_field = &record->fields[i];
       canton_value_t *tap_value = tap_field->value;
@@ -1779,39 +2086,56 @@ static void parse_display_info(const char *choice_id,
         continue;
       }
 
-      if (strcmp(tap_field->label, RECEIVER_LABEL) == 0) {
-        if (CANTON_VALUE_PARTY_TAG != tap_value->which_sum) {
-          continue;
+      if (strcmp(cstr(tap_field->label), RECEIVER_LABEL) == 0) {
+        if (!claim_display_field(tap_value,
+                                 CANTON_VALUE_PARTY_TAG,
+                                 &seen,
+                                 DISPLAY_FIELD_RECEIVER) ||
+            !copy_display_string(display_info->receiver_party_id,
+                                 sizeof(display_info->receiver_party_id),
+                                 tap_value->party)) {
+          return false;
         }
-        strcpy(display_info->receiver_party_id, tap_value->party);
 
-      } else if (0 == strcmp(tap_field->label, AMOUNT_LABEL)) {
-        if (CANTON_VALUE_NUMERIC_TAG != tap_value->which_sum) {
-          continue;
+      } else if (0 == strcmp(cstr(tap_field->label), AMOUNT_LABEL)) {
+        // reject what does not fit instead of showing a truncated amount
+        if (!claim_display_field(tap_value,
+                                 CANTON_VALUE_NUMERIC_TAG,
+                                 &seen,
+                                 DISPLAY_FIELD_AMOUNT) ||
+            !copy_display_string(display_info->amount,
+                                 sizeof(display_info->amount),
+                                 tap_value->numeric)) {
+          return false;
         }
-        strcpy(display_info->amount, tap_value->numeric);
       }
     }
   } else if (is_transfer_instruction_entity(choice_id)) {
     // txn is either accept, reject or withdraw
     if (!record->has_record_id ||
-        !is_transfer_instruction_entity(record->record_id.entity_name)) {
-      return;
+        !is_transfer_instruction_entity(cstr(record->record_id.entity_name))) {
+      return true;
     }
-    parse_display_info_from_transfer_record(record, display_info);
+    *recognized = true;
+    return parse_display_info_from_transfer_record(record, display_info);
   } else if (strcmp(choice_id, WITHDRAW_CHOICE_ID) == 0) {
+    *recognized = true;
     display_info->txn_type = CANTON_TXN_TYPE_WITHDRAW;
   } else if (strcmp(choice_id, ACCEPT_CHOICE_ID) == 0) {
+    *recognized = true;
     display_info->txn_type = CANTON_TXN_TYPE_ACCEPT;
   } else if (strcmp(choice_id, REJECT_CHOICE_ID) == 0) {
+    *recognized = true;
     display_info->txn_type = CANTON_TXN_TYPE_REJECT;
   } else if (strcmp(choice_id, PREAPPROVAL_CHOICE_ID) == 0) {
-    if (!record->has_record_id ||
-        strcmp(record->record_id.entity_name, PREAPPROVAL_CHOICE_ID) != 0) {
-      return;
+    if (!record->has_record_id || strcmp(cstr(record->record_id.entity_name),
+                                         PREAPPROVAL_CHOICE_ID) != 0) {
+      return true;
     }
+    *recognized = true;
     display_info->txn_type = CANTON_TXN_TYPE_PREAPPROVAL;
 
+    uint16_t seen = 0;
     for (size_t i = 0; i < record->fields_count; i++) {
       canton_record_field_t *preapproval_field = &record->fields[i];
       canton_value_t *preapproval_value = preapproval_field->value;
@@ -1820,23 +2144,38 @@ static void parse_display_info(const char *choice_id,
         continue;
       }
 
-      if (strcmp(preapproval_field->label, RECEIVER_LABEL) == 0) {
-        if (CANTON_VALUE_PARTY_TAG != preapproval_value->which_sum) {
-          continue;
+      if (strcmp(cstr(preapproval_field->label), RECEIVER_LABEL) == 0) {
+        if (!claim_display_field(preapproval_value,
+                                 CANTON_VALUE_PARTY_TAG,
+                                 &seen,
+                                 DISPLAY_FIELD_RECEIVER) ||
+            !copy_display_string(display_info->receiver_party_id,
+                                 sizeof(display_info->receiver_party_id),
+                                 preapproval_value->party)) {
+          return false;
         }
-        strcpy(display_info->receiver_party_id, preapproval_value->party);
+      } else if (strcmp(cstr(preapproval_field->label), PROVIDER_LABEL) == 0) {
+        if (!claim_display_field(preapproval_value,
+                                 CANTON_VALUE_PARTY_TAG,
+                                 &seen,
+                                 DISPLAY_FIELD_PROVIDER) ||
+            !copy_display_string(display_info->provider_party_id,
+                                 sizeof(display_info->provider_party_id),
+                                 preapproval_value->party)) {
+          return false;
+        }
       }
-
-      // TODO: parse other fields if required. ex 'provider'
     }
   } else if (strcmp(choice_id, MERGE_DELEGATION_PROPOSAL_CHOICE_ID) == 0) {
     if (!record->has_record_id ||
-        strcmp(record->record_id.entity_name,
+        strcmp(cstr(record->record_id.entity_name),
                MERGE_DELEGATION_PROPOSAL_CHOICE_ID) != 0) {
-      return;
+      return true;
     }
+    *recognized = true;
     display_info->txn_type = CANTON_TXN_TYPE_MERGE_DELEGATION_PROPOSAL;
 
+    uint16_t seen = 0;
     for (size_t i = 0; i < record->fields_count; i++) {
       canton_record_field_t *merge_delegation_proposal_field =
           &record->fields[i];
@@ -1847,21 +2186,26 @@ static void parse_display_info(const char *choice_id,
         continue;
       }
 
-      if (strcmp(merge_delegation_proposal_field->label, DELEGATION_LABEL) ==
-          0) {
-        if (CANTON_VALUE_RECORD_TAG !=
-            merge_delegation_proposal_value->which_sum) {
-          continue;
+      if (strcmp(cstr(merge_delegation_proposal_field->label),
+                 DELEGATION_LABEL) == 0) {
+        if (!claim_display_field(merge_delegation_proposal_value,
+                                 CANTON_VALUE_RECORD_TAG,
+                                 &seen,
+                                 DISPLAY_FIELD_DELEGATION) ||
+            !merge_delegation_proposal_value->record) {
+          return false;
         }
 
         canton_record_t *merge_delegation_proposal_record =
             merge_delegation_proposal_value->record;
         if (!merge_delegation_proposal_record->has_record_id ||
-            strcmp(merge_delegation_proposal_record->record_id.entity_name,
-                   MERGE_DELEGATION_CHOICE_ID) != 0) {
+            strcmp(
+                cstr(merge_delegation_proposal_record->record_id.entity_name),
+                MERGE_DELEGATION_CHOICE_ID) != 0) {
           continue;
         }
 
+        uint16_t delegation_seen = 0;
         for (size_t j = 0; j < merge_delegation_proposal_record->fields_count;
              j++) {
           canton_record_field_t *merge_delegation_field =
@@ -1873,18 +2217,33 @@ static void parse_display_info(const char *choice_id,
             continue;
           }
 
-          if (strcmp(merge_delegation_field->label, OWNER_LABEL) == 0) {
-            if (CANTON_VALUE_PARTY_TAG != merge_delegation_value->which_sum) {
-              continue;
+          if (strcmp(cstr(merge_delegation_field->label), OWNER_LABEL) == 0) {
+            if (!claim_display_field(merge_delegation_value,
+                                     CANTON_VALUE_PARTY_TAG,
+                                     &delegation_seen,
+                                     DISPLAY_FIELD_OWNER) ||
+                !copy_display_string(display_info->owner_party_id,
+                                     sizeof(display_info->owner_party_id),
+                                     merge_delegation_value->party)) {
+              return false;
             }
-            strcpy(display_info->owner_party_id, merge_delegation_value->party);
+          } else if (strcmp(cstr(merge_delegation_field->label),
+                            OPERATOR_LABEL) == 0) {
+            if (!claim_display_field(merge_delegation_value,
+                                     CANTON_VALUE_PARTY_TAG,
+                                     &delegation_seen,
+                                     DISPLAY_FIELD_OPERATOR) ||
+                !copy_display_string(display_info->provider_party_id,
+                                     sizeof(display_info->provider_party_id),
+                                     merge_delegation_value->party)) {
+              return false;
+            }
           }
         }
       }
-
-      // TODO: parse other fields if required. ex 'operator'
     }
   }
+  return true;
 }
 
 static int compare_hashes(const void *a, const void *b) {
@@ -1908,7 +2267,8 @@ uint8_t *encode_canton_txn_node(const canton_daml_transaction_d_node_t *d_node,
 uint8_t *encode_canton_metadata_input_contract(
     const canton_metadata_input_contract_t *input_contract,
     size_t *const out_len) {
-  if (!input_contract || !out_len) {
+  if (!input_contract || !out_len ||
+      CANTON_METADATA_INPUT_CONTRACT_V1_TAG != input_contract->which_contract) {
     return NULL;
   }
 
@@ -1928,8 +2288,10 @@ uint8_t *encode_canton_metadata_input_contract(
   encode_int64(input_contract->created_at, final_buf);
 
   size_t tmp_out_len = 0;
-  uint8_t *buf = encode_create_node(&input_contract->v1, -10, &tmp_out_len);
+  uint8_t *buf = encode_create_node(
+      &input_contract->v1, INPUT_CONTRACT_NODE_ID, &tmp_out_len);
   if (NULL == buf) {
+    free(final_buf);
     return NULL;
   }
 
@@ -1958,7 +2320,8 @@ bool parse_and_hash_canton_metadata_input_contract(
   if (!decode_canton_serialized_data(txn_serialized_input_contract,
                                      txn_input_contract_size,
                                      CANTON_METADATA_INPUT_CONTRACT_FIELDS,
-                                     &decoded_input_contract)) {
+                                     &decoded_input_contract,
+                                     sizeof(decoded_input_contract))) {
     return false;
   }
 
@@ -1967,6 +2330,8 @@ bool parse_and_hash_canton_metadata_input_contract(
   uint8_t *encoded_input_contract = encode_canton_metadata_input_contract(
       &decoded_input_contract, &input_contract_out_len);
   if (!encoded_input_contract) {
+    // the decoded contract's allocations must be released on failure too
+    pb_release(CANTON_METADATA_INPUT_CONTRACT_FIELDS, &decoded_input_contract);
     return false;
   }
 
@@ -1997,7 +2362,19 @@ bool parse_and_hash_canton_txn_node(const uint8_t *txn_serialized_node,
   if (!decode_canton_serialized_data(txn_serialized_node,
                                      txn_node_size,
                                      CANTON_DAML_TRANSACTION_D_NODE_FIELDS,
-                                     &decoded_d_node)) {
+                                     &decoded_d_node,
+                                     sizeof(decoded_d_node))) {
+    return false;
+  }
+
+  // node ids must be unique; entries are filled in order
+  canton_unsigned_txn *ut_txn = &canton_txn_context->unsigned_txn;
+  int32_t node_id = 0;
+  if (!parse_node_id(decoded_d_node.node_id, &node_id) ||
+      NULL != get_hashed_encoded_node_from_id(node_id) ||
+      ut_txn->txn_node_hashes_count >= ut_txn->txn_meta.nodes_count ||
+      node_hash != &ut_txn->txn_node_hashes[ut_txn->txn_node_hashes_count]) {
+    pb_release(CANTON_DAML_TRANSACTION_D_NODE_FIELDS, &decoded_d_node);
     return false;
   }
 
@@ -2007,6 +2384,7 @@ bool parse_and_hash_canton_txn_node(const uint8_t *txn_serialized_node,
       encode_canton_txn_node(&decoded_d_node, &node_out_len);
 
   if (!encoded_node) {
+    pb_release(CANTON_DAML_TRANSACTION_D_NODE_FIELDS, &decoded_d_node);
     return false;
   }
 
@@ -2014,7 +2392,9 @@ bool parse_and_hash_canton_txn_node(const uint8_t *txn_serialized_node,
   sha256_Raw(encoded_node, node_out_len, node_hash->hash);
 
   // copy node id
-  node_hash->node_id = strtol(decoded_d_node.node_id, NULL, 10);
+  node_hash->node_id = node_id;
+  node_hash->referenced = false;
+  ut_txn->txn_node_hashes_count++;
 
   // release node data
   pb_release(CANTON_DAML_TRANSACTION_D_NODE_FIELDS, &decoded_d_node);
@@ -2022,6 +2402,43 @@ bool parse_and_hash_canton_txn_node(const uint8_t *txn_serialized_node,
   // free encoded node
   free(encoded_node);
   return true;
+}
+
+static bool is_signed_tree_complete(void) {
+  const canton_unsigned_txn *ut_txn = &canton_txn_context->unsigned_txn;
+  if (ut_txn->txn_node_hashes_count != ut_txn->txn_meta.nodes_count) {
+    return false;
+  }
+  for (size_t i = 0; i < ut_txn->txn_node_hashes_count; i++) {
+    if (!ut_txn->txn_node_hashes[i].referenced) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static bool is_display_info_consistent(void) {
+  const canton_unsigned_txn *ut_txn = &canton_txn_context->unsigned_txn;
+
+  // exactly one recognized action; unknown actions are not signed blindly
+  if (1 != ut_txn->root_action_count ||
+      CANTON_TXN_TYPE_UNRECOGNIZED == ut_txn->txn_display_info.txn_type) {
+    return false;
+  }
+
+  switch (ut_txn->txn_display_info.txn_type) {
+    case CANTON_TXN_TYPE_WITHDRAW:
+    case CANTON_TXN_TYPE_ACCEPT:
+    case CANTON_TXN_TYPE_REJECT:
+      // the details shown come from an input contract: it must be the very
+      // contract the root action exercises
+      return 1 == ut_txn->input_contract_action_count &&
+             0 == strcmp(ut_txn->root_action_contract_id,
+                         ut_txn->input_contract_action_contract_id);
+    default:
+      // details come from the root itself; nothing may overwrite them
+      return 0 == ut_txn->input_contract_action_count;
+  }
 }
 
 bool validate_and_encode_canton_unsigned_txn() {
@@ -2039,7 +2456,9 @@ bool validate_and_encode_canton_unsigned_txn() {
                 sizeof(PREPARED_TRANSACTION_HASH_PURPOSE));
 
   /* update transaction_hash with transaction version encoded as string */
-  uint8_t version_out_buf[10];
+  // int32 length prefix + version string
+  uint8_t version_out_buf[4 + sizeof(canton_txn_context->unsigned_txn.txn_meta
+                                         .version)];
   size_t out_len = 0;
   encode_string(canton_txn_context->unsigned_txn.txn_meta.version,
                 version_out_buf,
@@ -2058,10 +2477,27 @@ bool validate_and_encode_canton_unsigned_txn() {
   for (size_t i = 0; i < canton_txn_context->unsigned_txn.txn_meta.roots_count;
        i++) {
     char *root_node_id = canton_txn_context->unsigned_txn.txn_meta.roots[i];
-    int32_t root_node_id_l = strtol(root_node_id, NULL, 10);
-    sha256_Update(&transaction_hash_ctx,
-                  get_hashed_encoded_node_from_id(root_node_id_l)->hash,
-                  SHA256_DIGEST_LENGTH);
+    int32_t root_node_id_l = 0;
+    // a host-declared root id may match no fetched node, or a node already
+    // used as a child (or as another root)
+    const canton_txn_node_hash_t *root_hash =
+        parse_node_id(root_node_id, &root_node_id_l)
+            ? reference_hashed_node(root_node_id_l)
+            : NULL;
+    if (NULL == root_hash) {
+      canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                        ERROR_DATA_FLOW_INVALID_DATA);
+      return false;
+    }
+    sha256_Update(&transaction_hash_ctx, root_hash->hash, SHA256_DIGEST_LENGTH);
+  }
+
+  /* only the tree reachable from the roots is signed: reject nodes that were
+   * parsed (and possibly displayed) but are not part of it */
+  if (!is_signed_tree_complete() || !is_display_info_consistent()) {
+    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
   }
 
   /* finalize transaction hash digest */
@@ -2081,6 +2517,11 @@ bool validate_and_encode_canton_unsigned_txn() {
   size_t encoded_metadata_size = 0;
   uint8_t *encoded_metadata = encode_metadata(
       &canton_txn_context->unsigned_txn.canton_meta, &encoded_metadata_size);
+  if (!encoded_metadata) {
+    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
 
   sha256_Update(&metadata_hash_ctx, encoded_metadata, encoded_metadata_size);
   free(encoded_metadata);
@@ -2141,13 +2582,16 @@ void sha256_canton(int32_t purpose,
                    const uint8_t *data,
                    size_t data_size,
                    uint8_t *hash) {
-  uint8_t buf[4 + data_size];
-  memzero(buf, sizeof(buf));
+  // stream the data instead of copying it into a host-sized stack buffer;
+  // same result as sha256_with_prefix(purpose || data)
+  uint8_t purpose_buf[4] = {0};
+  encode_int32(purpose, purpose_buf);
 
-  encode_int32(purpose, buf);
-
-  memcpy(buf + 4, data, data_size);
-  sha256_with_prefix(buf, sizeof(buf), hash);
+  SHA256_CTX ctx = {0};
+  sha256_Init(&ctx);
+  sha256_Update(&ctx, purpose_buf, sizeof(purpose_buf));
+  sha256_Update(&ctx, data, data_size);
+  sha256_final_with_prefix(&ctx, hash);
 }
 
 void hash_party_txns(canton_party_txn *party_txns,

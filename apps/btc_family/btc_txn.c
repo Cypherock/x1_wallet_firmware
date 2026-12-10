@@ -95,6 +95,8 @@
 /*****************************************************************************
  * PRIVATE MACROS AND DEFINES
  *****************************************************************************/
+/// Highest change address index accepted (non-hardened, scannable)
+#define BTC_MAX_CHANGE_INDEX 0xFFFFF
 
 #define TXN_MAX_INPUTS 200
 #define TXN_MAX_OUTPUTS 200
@@ -398,7 +400,10 @@ static bool fetch_transaction_meta(btc_query_t *query) {
       sizeof(btc_txn_input_t) * btc_txn_context->metadata.input_count);
   btc_txn_context->outputs = (btc_sign_txn_output_t *)malloc(
       sizeof(btc_sign_txn_output_t) * btc_txn_context->metadata.output_count);
-  // TODO: check if malloc failed; report to host and exit
+  if (NULL == btc_txn_context->inputs || NULL == btc_txn_context->outputs) {
+    btc_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return false;
+  }
   send_response(BTC_SIGN_TXN_RESPONSE_META_ACCEPTED_TAG);
   return true;
 }
@@ -441,6 +446,10 @@ static bool fetch_valid_input(btc_query_t *query) {
     }
     // copy prevtxn details for later verification
     btc_sign_txn_input_t *txin = malloc(sizeof(btc_sign_txn_input_t));
+    if (NULL == txin) {
+      btc_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+      return false;
+    }
     memcpy(txin, &query->sign_txn.input, sizeof(btc_sign_txn_input_t));
 
     // P2PK 68, P2PKH 25 (21 excluding OP_CODES), P2WPKH 22, P2MS ~, P2SH 23 (21
@@ -524,6 +533,26 @@ static bool fetch_valid_input(btc_query_t *query) {
   return true;
 }
 
+/**
+ * Change goes back to the account being spent from, so its script must be the
+ * type that account uses. Any other type would be hidden from the user, and
+ * segwit/taproot types are anyone-can-spend on chains without them.
+ */
+static bool is_change_script_type_valid(btc_script_type_e type) {
+  switch (btc_txn_context->init_info.derivation_path[0]) {
+    case PURPOSE_LEGACY:
+      return SCRIPT_TYPE_P2PKH == type;
+    case PURPOSE_SEGWIT:
+      return SCRIPT_TYPE_P2SH == type;
+    case PURPOSE_NSEGWIT:
+      return SCRIPT_TYPE_P2WPKH == type;
+    case PURPOSE_TAPROOT:
+      return SCRIPT_TYPE_P2TR == type;
+    default:
+      return false;
+  }
+}
+
 static bool fetch_valid_output(btc_query_t *query) {
   // track if it is a zero valued transaction; all input is going into fee
   bool zero_value_transaction = true;
@@ -546,13 +575,17 @@ static bool fetch_valid_output(btc_query_t *query) {
     }
     const btc_script_type_e type = btc_get_script_type(
         output->script_pub_key.bytes, output->script_pub_key.size);
-    if (SCRIPT_TYPE_P2MS == type || SCRIPT_TYPE_P2PK == type ||
-        SCRIPT_TYPE_NONSTANDARD == type ||
+    // a negative value would be shown (and summed into the fee) as a
+    // different amount than any node accepts
+    if (0 > output->value || SCRIPT_TYPE_P2MS == type ||
+        SCRIPT_TYPE_P2PK == type || SCRIPT_TYPE_NONSTANDARD == type ||
         (SCRIPT_TYPE_NULL_DATA == type && 0 != output->value) ||
-        (true == change_detected && true == output->is_change)) {
+        (true == change_detected && true == output->is_change) ||
+        (true == output->is_change && !is_change_script_type_valid(type))) {
       // ensure output type is standard & we support verification by user
       // ensure any funds are not being locked (not spendable) to NULL_DATA
       // ensure exactly one change address is present/declared
+      // ensure change uses the script type of the account
       btc_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                      ERROR_DATA_FLOW_INVALID_DATA);
       return false;
@@ -653,9 +686,20 @@ static bool validate_change_address(const HDNode *acc_node) {
     return status;
   }
 
+  if (!is_change_script_type_valid(btc_get_script_type(
+          output->script_pub_key.bytes, output->script_pub_key.size))) {
+    return status;
+  }
+
   memcpy(&t_node, acc_node, sizeof(HDNode));
-  hdnode_private_ckd(&t_node, 1);
-  hdnode_private_ckd(&t_node, output->changes_index);
+  // the change index is hidden from the user: keep it non-hardened and
+  // within reach of wallet scanning, or the change would look lost
+  if (BTC_MAX_CHANGE_INDEX < output->changes_index ||
+      !hdnode_private_ckd(&t_node, 1) ||
+      !hdnode_private_ckd(&t_node, output->changes_index)) {
+    memzero(&t_node, sizeof(HDNode));
+    return status;
+  }
   hdnode_fill_public_key(&t_node);
   status = btc_check_script_address(output->script_pub_key.bytes,
                                     output->script_pub_key.size,
@@ -701,8 +745,14 @@ static bool sign_input(scrip_sig_t *signatures) {
   for (int idx = 0; idx < btc_txn_context->metadata.input_count; idx++) {
     // generate the input digest and respective private key
     memcpy(&t_node, &node, sizeof(HDNode));
-    hdnode_private_ckd(&t_node, btc_txn_context->inputs[idx].change_index);
-    hdnode_private_ckd(&t_node, btc_txn_context->inputs[idx].address_index);
+    if (!hdnode_private_ckd(&t_node,
+                            btc_txn_context->inputs[idx].change_index) ||
+        !hdnode_private_ckd(&t_node,
+                            btc_txn_context->inputs[idx].address_index)) {
+      btc_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+      status = false;
+      break;
+    }
     hdnode_fill_public_key(&t_node);
 
     // detect input type
@@ -721,28 +771,42 @@ static bool sign_input(scrip_sig_t *signatures) {
     }
 
     status = btc_digest_input(btc_txn_context, idx, buffer);
-    if (PURPOSE_TAPROOT == hd_path[0]) {
-      // Sign with Schnorr signature
+    if (false == status) {
+      // digest could not be calculated
+    } else if (PURPOSE_TAPROOT == hd_path[0]) {
+      // Sign with Schnorr signature; the signature is verified before use
       if (schnorrsig_sign32_taproot(t_node.private_key,
                                     t_node.public_key,
                                     buffer,
                                     signatures[idx].bytes) != 0) {
         status = false;
-        break;
-      }
-      // add public key to the signature
-      memcpy(signatures[idx].bytes + 64, t_node.public_key, 33);
+      } else {
+        // add public key to the signature
+        memcpy(signatures[idx].bytes + 64, t_node.public_key, 33);
 
-      // Taproot signatures are 64 bytes (no script sig encoding needed)
-      signatures[idx].size = 64 + 33;
+        // Taproot signatures are 64 bytes (no script sig encoding needed)
+        signatures[idx].size = 64 + 33;
+      }
     } else {
-      ecdsa_sign_digest(
-          curve, t_node.private_key, buffer, signatures[idx].bytes, NULL, NULL);
-      signatures[idx].size = btc_sig_to_script_sig(
-          signatures[idx].bytes, t_node.public_key, signatures[idx].bytes);
+      // verify the signature before releasing it: with deterministic nonces,
+      // one faulty signature next to a good one reveals the private key
+      if (0 != ecdsa_sign_digest(curve,
+                                 t_node.private_key,
+                                 buffer,
+                                 signatures[idx].bytes,
+                                 NULL,
+                                 NULL) ||
+          0 != ecdsa_verify_digest(
+                   curve, t_node.public_key, signatures[idx].bytes, buffer)) {
+        memzero(signatures[idx].bytes, 64);
+        status = false;
+      } else {
+        signatures[idx].size = btc_sig_to_script_sig(
+            signatures[idx].bytes, t_node.public_key, signatures[idx].bytes);
+      }
     }
     if (0 == signatures[idx].size || false == status) {
-      // early exit as digest could not be calculated
+      // early exit as the digest or signature could not be calculated
       btc_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
       status = false;
       break;
@@ -776,6 +840,10 @@ static bool send_script_sig(btc_query_t *query, const scrip_sig_t *sigs) {
 
 void btc_sign_transaction(btc_query_t *query) {
   btc_txn_context = (btc_txn_context_t *)malloc(sizeof(btc_txn_context_t));
+  if (NULL == btc_txn_context) {
+    btc_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return;
+  }
   memzero(btc_txn_context, sizeof(btc_txn_context_t));
   scrip_sig_t signatures[TXN_MAX_INPUTS] = {0};
 

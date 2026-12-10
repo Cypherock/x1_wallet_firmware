@@ -63,6 +63,7 @@
 
 #include <stdint.h>
 
+#include "coin_utils.h"
 #include "composable_app_queue.h"
 #include "constant_texts.h"
 #include "ed25519.h"
@@ -306,8 +307,18 @@ static bool fetch_valid_input(sia_query_t *query) {
   const common_chunk_payload_t *payload = &txn_data->chunk_payload;
   const common_chunk_payload_chunk_t *chunk = &txn_data->chunk_payload.chunk;
 
+  if (0 == total_size) {
+    sia_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                   ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
   // allocate memory for storing transaction
   sia_txn_context->transaction = (uint8_t *)malloc(total_size);
+  if (NULL == sia_txn_context->transaction) {
+    sia_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG,
+                   ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
 
   while (1) {
     if (!sia_get_query(query, SIA_QUERY_SIGN_TXN_TAG) ||
@@ -346,7 +357,13 @@ static bool fetch_valid_input(sia_query_t *query) {
     return false;
   }
 
-  sia_txn_context->txn = (sia_transaction_t *)malloc(sizeof(sia_transaction_t));
+  sia_txn_context->txn =
+      (sia_transaction_t *)calloc(1, sizeof(sia_transaction_t));
+  if (NULL == sia_txn_context->txn) {
+    sia_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG,
+                   ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
 
   if (sia_parse_transaction(sia_txn_context->transaction,
                             total_size,
@@ -384,10 +401,15 @@ static bool get_user_verification(void) {
 
   // Verify amount
 
-  double amount_sc = sia_convert_to_sc(decoded_txn->outputs[0].value_lo,
-                                       decoded_txn->outputs[0].value_hi);
-  char amount_str[50];
-  snprintf(amount_str, sizeof(amount_str), "%.6f", amount_sc);
+  // exact: a double rounded to 6 decimals showed small amounts as 0.000000
+  char amount_str[SIA_SC_STRING_SIZE] = {0};
+  if (!sia_format_sc(decoded_txn->outputs[0].value_lo,
+                     decoded_txn->outputs[0].value_hi,
+                     amount_str,
+                     sizeof(amount_str))) {
+    sia_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return false;
+  }
 
   char amount_display[100] = {0};
   snprintf(amount_display,
@@ -401,9 +423,12 @@ static bool get_user_verification(void) {
   }
 
   // Verify fee
-  double fee_sc = sia_convert_to_sc(decoded_txn->fee_lo, decoded_txn->fee_hi);
-  char fee_str[50];
-  snprintf(fee_str, sizeof(fee_str), "%.6f", fee_sc);
+  char fee_str[SIA_SC_STRING_SIZE] = {0};
+  if (!sia_format_sc(
+          decoded_txn->fee_lo, decoded_txn->fee_hi, fee_str, sizeof(fee_str))) {
+    sia_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return false;
+  }
   char fee_display[100] = {0};
   snprintf(
       fee_display, sizeof(fee_display), UI_TEXT_VERIFY_FEE, fee_str, SIA_LUNIT);
@@ -491,9 +516,12 @@ static int sia_create_signature(const uint8_t *private_key,
 
   uint8_t public_key[32];
   ed25519_publickey(private_key, public_key);
-  ed25519_sign(transaction_hash, 32, private_key, public_key, signature);
+  // the signature is verified before release (Ed25519 is deterministic)
+  bool status = ed25519_sign_checked(
+      transaction_hash, 32, private_key, public_key, signature);
+  memzero(transaction_hash, sizeof(transaction_hash));
 
-  return 0;
+  return status ? 0 : -1;
 }
 
 static bool sign_txn(uint8_t *signature) {
@@ -582,6 +610,11 @@ static bool send_signature(sia_query_t *query, const sia_sig_t *signature) {
  *****************************************************************************/
 void sia_sign_transaction(sia_query_t *query) {
   sia_txn_context = (sia_txn_context_t *)malloc(sizeof(sia_txn_context_t));
+  if (NULL == sia_txn_context) {
+    sia_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG,
+                   ERROR_DATA_FLOW_INVALID_DATA);
+    return;
+  }
   memzero(sia_txn_context, sizeof(sia_txn_context_t));
 
   sia_sig_t sig = {0};

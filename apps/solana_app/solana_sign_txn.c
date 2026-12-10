@@ -317,8 +317,19 @@ STATIC bool solana_fetch_valid_transaction(solana_query_t *query) {
   const common_chunk_payload_t *payload = &txn_data->chunk_payload;
   const common_chunk_payload_chunk_t *chunk = &txn_data->chunk_payload.chunk;
 
+  // the parser takes a uint16_t size
+  if (0 == total_size || UINT16_MAX < total_size) {
+    solana_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
   // allocate memory for storing transaction
   solana_txn_context->transaction = (uint8_t *)malloc(total_size);
+  if (NULL == solana_txn_context->transaction) {
+    solana_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
   while (1) {
     if (!solana_get_query(query, SOLANA_QUERY_SIGN_TXN_TAG) ||
         !check_which_request(query, SOLANA_SIGN_TXN_REQUEST_TXN_DATA_TAG)) {
@@ -364,6 +375,13 @@ STATIC bool solana_fetch_valid_transaction(solana_query_t *query) {
                     &solana_txn_context->extra_data) ||
       SOL_OK !=
           solana_validate_unsigned_txn(&solana_txn_context->transaction_info)) {
+    return false;
+  }
+
+  if (solana_txn_context->is_token_transfer_transaction !=
+      solana_txn_context->extra_data.is_token_transfer) {
+    solana_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
     return false;
   }
 
@@ -491,6 +509,12 @@ static bool verify_solana_stake_transaction() {
   size_t address_size = sizeof(address);
 
   const solana_txn_extra_data *extra_data = &solana_txn_context->extra_data;
+  if (extra_data->create_account_with_seed_instruction_index < 0 ||
+      extra_data->stake_delegate_instruction_index < 0) {
+    solana_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
   const solana_create_account_with_seed_data *cas =
       &solana_txn_context->transaction_info
            .instruction[extra_data->create_account_with_seed_instruction_index]
@@ -898,6 +922,17 @@ static bool verify_solana_withdraw_transaction() {
 }
 
 STATIC bool solana_get_user_verification() {
+  // in a swap, only a transfer can send the funds to the server-signed
+  // address; the staking flows have no recipient that could be checked
+  if (use_signature_verification &&
+      (solana_txn_context->extra_data.is_deactivate_operation ||
+       solana_txn_context->extra_data.withdraw_instruction_count > 0 ||
+       solana_txn_context->extra_data.is_stake_operation)) {
+    solana_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+
   if (solana_txn_context->extra_data.is_deactivate_operation) {
     return verify_solana_deactivate_transaction();
   } else if (solana_txn_context->extra_data.withdraw_instruction_count > 0) {
@@ -919,7 +954,7 @@ STATIC bool fetch_seed(solana_query_t *query, uint8_t *seed_out) {
   if (!reconstruct_seed(solana_txn_context->init_info.wallet_id,
                         seed_out,
                         solana_send_error)) {
-    memzero(seed_out, sizeof(seed_out));
+    memzero(seed_out, 64);
     return false;
   }
   set_app_flow_status(SOLANA_SIGN_TXN_STATUS_SEED_GENERATED);
@@ -949,30 +984,42 @@ static bool send_signature(solana_query_t *query,
 
   // update unsigned transaction with latest blockhash
   int update_status = solana_update_blockhash_in_byte_array(
-      solana_txn_context->transaction, solana_latest_blockhash);
+      solana_txn_context->transaction,
+      solana_txn_context->init_info.transaction_size,
+      solana_latest_blockhash);
   if (update_status != SOL_OK)
     return false;
 
   // sign updated transaction
-  if (!derive_hdnode_from_path(hd_path, depth, ED25519_NAME, seed, &hdnode))
+  if (!derive_hdnode_from_path(hd_path, depth, ED25519_NAME, seed, &hdnode)) {
+    memzero(&hdnode, sizeof(hdnode));
+    memzero(seed, 64);
+    solana_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
     return false;
+  }
 
   if (!solana_verify_stake_authorities(&solana_txn_context->transaction_info,
                                        &solana_txn_context->extra_data,
                                        hdnode.public_key + 1)) {
     memzero(&hdnode, sizeof(hdnode));
-    memzero(seed, sizeof(seed));
+    memzero(seed, 64);
     return false;
   }
 
-  ed25519_sign(solana_txn_context->transaction,
-               solana_txn_context->init_info.transaction_size,
-               hdnode.private_key,
-               hdnode.public_key + 1,
-               sig->signature);
+  // the signature is verified before release (Ed25519 is deterministic)
+  bool status =
+      ed25519_sign_checked(solana_txn_context->transaction,
+                           solana_txn_context->init_info.transaction_size,
+                           hdnode.private_key,
+                           hdnode.public_key + 1,
+                           sig->signature);
 
   memzero(&hdnode, sizeof(hdnode));
-  memzero(seed, sizeof(seed));
+  memzero(seed, 64);
+  if (!status) {
+    solana_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return false;
+  }
 
   memcpy(&result.sign_txn.signature,
          sig,
@@ -989,6 +1036,10 @@ static bool send_signature(solana_query_t *query,
 void solana_sign_transaction(solana_query_t *query) {
   solana_txn_context =
       (solana_txn_context_t *)malloc(sizeof(solana_txn_context_t));
+  if (NULL == solana_txn_context) {
+    solana_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return;
+  }
   memzero(solana_txn_context, sizeof(solana_txn_context_t));
   solana_sign_txn_signature_response_t sig = {0};
   uint8_t seed[64] = {0};

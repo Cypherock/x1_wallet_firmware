@@ -269,6 +269,30 @@ static bool handle_initiate_query(const canton_query_t *query) {
   return true;
 }
 
+static bool store_party_signing_key(const uint8_t *spki,
+                                    const char *party,
+                                    canton_unsigned_topology_txn *ut_txn) {
+  // DER SubjectPublicKeyInfo: fixed Ed25519 header then the raw key
+  const uint8_t *public_key = canton_ed25519_key_from_spki(spki);
+  if (NULL == public_key) {
+    return false;
+  }
+
+  // the party id is derived from the key, so a key that derives the party id
+  // is the party's own key
+  char party_id[CANTON_PARTY_ID_SIZE] = {0};
+  if (!get_party_id(public_key, party_id) || 0 != strcmp(party, party_id)) {
+    return false;
+  }
+
+  if (ut_txn->has_public_key) {
+    return 0 == memcmp(ut_txn->public_key, public_key, CANTON_PUB_KEY_SIZE);
+  }
+  memcpy(ut_txn->public_key, public_key, CANTON_PUB_KEY_SIZE);
+  ut_txn->has_public_key = true;
+  return true;
+}
+
 static bool validate_and_store_party_txn_proposal(
     const canton_generate_transaction_request_proposal_t *proposal,
     canton_unsigned_topology_txn *ut_txn) {
@@ -279,153 +303,190 @@ static bool validate_and_store_party_txn_proposal(
     return false;
   }
 
-  if (proposal->has_mapping) {
-    switch (proposal->mapping.which_mapping) {
-      case CANTON_TOPOLOGY_MAPPING_NAMESPACE_DELEGATION_TAG: {
-        canton_namespace_delegation_t namespace_delegation =
-            proposal->mapping.namespace_delegation;
-        if (namespace_delegation.which_restriction !=
-            CANTON_NAMESPACE_DELEGATION_CAN_SIGN_ALL_MAPPINGS_TAG) {
-          canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                            ERROR_DATA_FLOW_INVALID_DATA);
-          return false;
-        }
-        if (!namespace_delegation.has_target_key) {
-          canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                            ERROR_DATA_FLOW_INVALID_DATA);
-          return false;
-        }
+  // a proposal without a mapping would be signed without being validated; a
+  // store is not part of a topology transaction
+  if (!proposal->has_mapping || proposal->has_store) {
+    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
 
-        // TODO: research about the first 12 bytes in the public key field
-        uint8_t *public_key = namespace_delegation.target_key.public_key + 12;
-        if (ut_txn->has_public_key == true) {
-          if (memcmp(ut_txn->public_key, public_key, CANTON_PUB_KEY_SIZE) !=
-              0) {
-            canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                              ERROR_DATA_FLOW_INVALID_DATA);
-            return false;
-          }
-        } else {
-          memcpy(ut_txn->public_key, public_key, CANTON_PUB_KEY_SIZE);
-          ut_txn->has_public_key = true;
-        }
-
-        // derive party id from the public key
-        char party_id[CANTON_PARTY_ID_SIZE] = {0};
-        get_party_id(public_key, party_id);
-
-        if (ut_txn->has_party_id == true) {
-          if (strcmp(ut_txn->party_id, party_id) != 0) {
-            canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                              ERROR_DATA_FLOW_INVALID_DATA);
-            return false;
-          }
-        } else {
-          memcpy(ut_txn->party_id, party_id, CANTON_PARTY_ID_SIZE);
-          ut_txn->has_party_id = true;
-        }
-
-        // compare the namespace(fingerprint) with the namespace in the
-        // proposal
-        char *namespace_ptr = party_id + CANTON_PARTY_HINT_STR_SIZE +
-                              CANTON_PARTY_ID_SEPARATOR_SIZE - 2;
-        if (strcmp(namespace_delegation.namespace, namespace_ptr) != 0) {
-          canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                            ERROR_DATA_FLOW_INVALID_DATA);
-          return false;
-        }
-
-        // TODO: validate other fields
-        break;
-      }
-
-      case CANTON_TOPOLOGY_MAPPING_PARTY_TO_PARTICIPANT_TAG: {
-        canton_party_to_participant_t party_to_participant =
-            proposal->mapping.party_to_participant;
-        if (ut_txn->has_party_id == true) {
-          if (strcmp(ut_txn->party_id, party_to_participant.party) != 0) {
-            canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                              ERROR_DATA_FLOW_INVALID_DATA);
-            return false;
-          }
-        } else {
-          memcpy(ut_txn->party_id,
-                 party_to_participant.party,
-                 CANTON_PARTY_ID_SIZE);
-          ut_txn->has_party_id = true;
-        }
-
-        if (party_to_participant.threshold != 1 ||
-            party_to_participant.participants_count != 1) {
-          canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                            ERROR_DATA_FLOW_INVALID_DATA);
-          return false;
-        }
-
-        if (party_to_participant.participants[0].permission !=
-            CANTON_PARTICIPANT_PERMISSION_CONFIRMATION) {
-          canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                            ERROR_DATA_FLOW_INVALID_DATA);
-          return false;
-        }
-
-        // TODO: validate the participant id
-        break;
-      }
-
-      case CANTON_TOPOLOGY_MAPPING_PARTY_TO_KEY_MAPPING_TAG: {
-        canton_party_to_key_mapping_t party_to_key_mapping =
-            proposal->mapping.party_to_key_mapping;
-        if (party_to_key_mapping.threshold != 1 ||
-            party_to_key_mapping.signing_keys_count != 1) {
-          canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                            ERROR_DATA_FLOW_INVALID_DATA);
-          return false;
-        }
-
-        uint8_t *public_key =
-            party_to_key_mapping.signing_keys[0].public_key + 12;
-        if (ut_txn->has_public_key == true) {
-          if (memcmp(ut_txn->public_key, public_key, CANTON_PUB_KEY_SIZE) !=
-              0) {
-            canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                              ERROR_DATA_FLOW_INVALID_DATA);
-            return false;
-          }
-        } else {
-          memcpy(ut_txn->public_key, public_key, CANTON_PUB_KEY_SIZE);
-          ut_txn->has_public_key = true;
-        }
-
-        // derive party id from the public key
-        char party_id[CANTON_PARTY_ID_SIZE] = {0};
-        get_party_id(public_key, party_id);
-
-        if (strcmp(party_to_key_mapping.party, party_id) != 0) {
-          canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                            ERROR_DATA_FLOW_INVALID_DATA);
-          return false;
-        }
-
-        if (ut_txn->has_party_id == true) {
-          if (strcmp(ut_txn->party_id, party_id) != 0) {
-            canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                              ERROR_DATA_FLOW_INVALID_DATA);
-            return false;
-          }
-        } else {
-          memcpy(ut_txn->party_id, party_id, CANTON_PARTY_ID_SIZE);
-          ut_txn->has_party_id = true;
-        }
-
-        break;
-      }
-
-      default: {
+  switch (proposal->mapping.which_mapping) {
+    case CANTON_TOPOLOGY_MAPPING_NAMESPACE_DELEGATION_TAG: {
+      canton_namespace_delegation_t namespace_delegation =
+          proposal->mapping.namespace_delegation;
+      if (namespace_delegation.which_restriction !=
+          CANTON_NAMESPACE_DELEGATION_CAN_SIGN_ALL_MAPPINGS_TAG) {
         canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                           ERROR_DATA_FLOW_INVALID_DATA);
         return false;
       }
+      if (!namespace_delegation.has_target_key) {
+        canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                          ERROR_DATA_FLOW_INVALID_DATA);
+        return false;
+      }
+
+      // the key is a DER SubjectPublicKeyInfo: a fixed 12-byte Ed25519
+      // header followed by the raw key
+      uint8_t *public_key = (uint8_t *)canton_ed25519_key_from_spki(
+          namespace_delegation.target_key.public_key);
+      if (NULL == public_key) {
+        canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                          ERROR_DATA_FLOW_INVALID_DATA);
+        return false;
+      }
+      if (ut_txn->has_public_key == true) {
+        if (memcmp(ut_txn->public_key, public_key, CANTON_PUB_KEY_SIZE) != 0) {
+          canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                            ERROR_DATA_FLOW_INVALID_DATA);
+          return false;
+        }
+      } else {
+        memcpy(ut_txn->public_key, public_key, CANTON_PUB_KEY_SIZE);
+        ut_txn->has_public_key = true;
+      }
+
+      // derive party id from the public key
+      char party_id[CANTON_PARTY_ID_SIZE] = {0};
+      get_party_id(public_key, party_id);
+
+      if (ut_txn->has_party_id == true) {
+        if (strcmp(ut_txn->party_id, party_id) != 0) {
+          canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                            ERROR_DATA_FLOW_INVALID_DATA);
+          return false;
+        }
+      } else {
+        memcpy(ut_txn->party_id, party_id, CANTON_PARTY_ID_SIZE);
+        ut_txn->has_party_id = true;
+      }
+
+      // compare the namespace(fingerprint) with the namespace in the
+      // proposal
+      char *namespace_ptr = party_id + CANTON_PARTY_HINT_STR_SIZE +
+                            CANTON_PARTY_ID_SEPARATOR_SIZE - 2;
+      if (strcmp(namespace_delegation.namespace, namespace_ptr) != 0) {
+        canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                          ERROR_DATA_FLOW_INVALID_DATA);
+        return false;
+      }
+
+      // TODO: validate other fields
+      break;
+    }
+
+    case CANTON_TOPOLOGY_MAPPING_PARTY_TO_PARTICIPANT_TAG: {
+      canton_party_to_participant_t party_to_participant =
+          proposal->mapping.party_to_participant;
+      if (ut_txn->has_party_id == true) {
+        if (strcmp(ut_txn->party_id, party_to_participant.party) != 0) {
+          canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                            ERROR_DATA_FLOW_INVALID_DATA);
+          return false;
+        }
+      } else {
+        memcpy(
+            ut_txn->party_id, party_to_participant.party, CANTON_PARTY_ID_SIZE);
+        ut_txn->has_party_id = true;
+      }
+
+      if (party_to_participant.threshold != 1 ||
+          party_to_participant.participants_count != 1) {
+        canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                          ERROR_DATA_FLOW_INVALID_DATA);
+        return false;
+      }
+
+      if (party_to_participant.participants[0].permission !=
+          CANTON_PARTICIPANT_PERMISSION_CONFIRMATION) {
+        canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                          ERROR_DATA_FLOW_INVALID_DATA);
+        return false;
+      }
+
+      // the party must be hosted by a known participant, else a host could
+      // move it to a participant that sees and confirms its transactions
+      if (!canton_is_cypherock_provider_party(
+              party_to_participant.participants[0].participant_uid)) {
+        canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                          ERROR_DATA_FLOW_INVALID_DATA);
+        return false;
+      }
+
+      // party signing keys replace the keys of the PartyToKeyMapping for
+      // external signing, so they may only be the party's own key
+      if (party_to_participant.has_party_signing_keys &&
+          (1 != party_to_participant.party_signing_keys.threshold ||
+           1 != party_to_participant.party_signing_keys.keys_count ||
+           !store_party_signing_key(
+               party_to_participant.party_signing_keys.keys[0].public_key,
+               party_to_participant.party,
+               ut_txn))) {
+        canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                          ERROR_DATA_FLOW_INVALID_DATA);
+        return false;
+      }
+      break;
+    }
+
+    case CANTON_TOPOLOGY_MAPPING_PARTY_TO_KEY_MAPPING_TAG: {
+      canton_party_to_key_mapping_t party_to_key_mapping =
+          proposal->mapping.party_to_key_mapping;
+      if (party_to_key_mapping.threshold != 1 ||
+          party_to_key_mapping.signing_keys_count != 1) {
+        canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                          ERROR_DATA_FLOW_INVALID_DATA);
+        return false;
+      }
+
+      // DER SubjectPublicKeyInfo: fixed Ed25519 header then the raw key
+      uint8_t *public_key = (uint8_t *)canton_ed25519_key_from_spki(
+          party_to_key_mapping.signing_keys[0].public_key);
+      if (NULL == public_key) {
+        canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                          ERROR_DATA_FLOW_INVALID_DATA);
+        return false;
+      }
+      if (ut_txn->has_public_key == true) {
+        if (memcmp(ut_txn->public_key, public_key, CANTON_PUB_KEY_SIZE) != 0) {
+          canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                            ERROR_DATA_FLOW_INVALID_DATA);
+          return false;
+        }
+      } else {
+        memcpy(ut_txn->public_key, public_key, CANTON_PUB_KEY_SIZE);
+        ut_txn->has_public_key = true;
+      }
+
+      // derive party id from the public key
+      char party_id[CANTON_PARTY_ID_SIZE] = {0};
+      get_party_id(public_key, party_id);
+
+      if (strcmp(party_to_key_mapping.party, party_id) != 0) {
+        canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                          ERROR_DATA_FLOW_INVALID_DATA);
+        return false;
+      }
+
+      if (ut_txn->has_party_id == true) {
+        if (strcmp(ut_txn->party_id, party_id) != 0) {
+          canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                            ERROR_DATA_FLOW_INVALID_DATA);
+          return false;
+        }
+      } else {
+        memcpy(ut_txn->party_id, party_id, CANTON_PARTY_ID_SIZE);
+        ut_txn->has_party_id = true;
+      }
+
+      break;
+    }
+
+    default: {
+      canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                        ERROR_DATA_FLOW_INVALID_DATA);
+      return false;
     }
   }
   return true;
@@ -439,11 +500,29 @@ static bool parse_and_hash_party_txn_proposal(
   // decode the proto serialized txn
   canton_generate_transaction_request_proposal_t decoded_proposal =
       CANTON_GENERATE_TRANSACTION_REQUEST_PROPOSAL_INIT_ZERO;
+  // decode exactly the payload of the versioned wrapper that is signed
+  const uint8_t *payload = NULL;
+  uint32_t payload_size = 0;
+  if (!canton_get_versioned_message_data(
+          serialized_txn, serialized_txn_size, &payload, &payload_size) ||
+      0 == payload_size || UINT16_MAX < payload_size) {
+    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+  // the received bytes are signed, so a field the decoder would skip must be
+  // rejected
+  if (!canton_check_topology_txn_fields(payload, payload_size)) {
+    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
   if (!decode_canton_serialized_data(
-          serialized_txn + 3,    // skip the length prefix
-          serialized_txn_size - 3,
+          payload,
+          payload_size,
           CANTON_GENERATE_TRANSACTION_REQUEST_PROPOSAL_FIELDS,
-          &decoded_proposal)) {
+          &decoded_proposal,
+          sizeof(decoded_proposal))) {
     canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                       ERROR_DATA_FLOW_INVALID_DATA);
     return false;
@@ -520,12 +599,18 @@ static bool sign_topology_txn(canton_topology_sig_t *sig) {
                   digest);
 
   HDNode hdnode = {0};
-  derive_hdnode_from_path(
-      canton_topology_txn_context->init_info.derivation_path,
-      canton_topology_txn_context->init_info.derivation_path_count,
-      ED25519_NAME,
-      seed,
-      &hdnode);
+  if (!derive_hdnode_from_path(
+          canton_topology_txn_context->init_info.derivation_path,
+          canton_topology_txn_context->init_info.derivation_path_count,
+          ED25519_NAME,
+          seed,
+          &hdnode)) {
+    canton_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    memzero(&hdnode, sizeof(hdnode));
+    memzero(digest, sizeof(digest));
+    memzero(seed, sizeof(seed));
+    return false;
+  }
 
   // match public key with the public key in the proposal
   if (!canton_topology_txn_context->unsigned_topology_txn.has_party_id ||
@@ -540,17 +625,21 @@ static bool sign_topology_txn(canton_topology_sig_t *sig) {
     return false;
   }
 
-  ed25519_sign(digest,
-               CANTON_HASH_SIZE,
-               hdnode.private_key,
-               hdnode.public_key + 1,
-               sig->signature);
+  // the signature is verified before release (Ed25519 is deterministic)
+  bool status = ed25519_sign_checked(digest,
+                                     CANTON_HASH_SIZE,
+                                     hdnode.private_key,
+                                     hdnode.public_key + 1,
+                                     sig->signature);
 
   memzero(digest, sizeof(digest));
   memzero(seed, sizeof(seed));
   memzero(&hdnode, sizeof(hdnode));
 
-  return true;
+  if (!status) {
+    canton_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+  }
+  return status;
 }
 
 static bool send_signature(canton_query_t *query,
@@ -580,6 +669,10 @@ static bool send_signature(canton_query_t *query,
 void canton_sign_topology_transaction(canton_query_t *query) {
   canton_topology_txn_context = (canton_topology_txn_context_t *)malloc(
       sizeof(canton_topology_txn_context_t));
+  if (NULL == canton_topology_txn_context) {
+    canton_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return;
+  }
   memzero(canton_topology_txn_context, sizeof(canton_topology_txn_context_t));
 
   canton_topology_sig_t sig = {0};

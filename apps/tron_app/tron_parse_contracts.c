@@ -76,6 +76,7 @@
 #include "hasher.h"
 #include "secp256k1.h"
 #include "sha2.h"
+#include "sha3.h"
 #include "status_api.h"
 #include "tron_api.h"
 #include "tron_contracts.h"
@@ -130,6 +131,8 @@ static bool is_token_whitelisted(const uint8_t *address,
  *
  * @param data ABI encoded data field of tron txn
  * @param contract_address contract address of current txn
+ * @param use_signature_verification Whether the recipient must match the
+ * stored swap signature
  * @param status Indicates the result of is_token_whitelisted
  *
  * @return bool Indicating parsing and verification status
@@ -138,6 +141,7 @@ static bool is_token_whitelisted(const uint8_t *address,
  */
 static bool parse_whitelist(uint8_t *data,
                             const uint8_t *contract_address,
+                            bool use_signature_verification,
                             bool *status);
 
 /**
@@ -185,6 +189,7 @@ static bool is_token_whitelisted(const uint8_t *address,
 
 static bool parse_whitelist(uint8_t *data,
                             const uint8_t *contract_address,
+                            bool use_signature_verification,
                             bool *status) {
   const trc20_contracts_t *contract;
   if (!is_token_whitelisted(contract_address, &contract)) {
@@ -205,12 +210,6 @@ static bool parse_whitelist(uint8_t *data,
   }
 
   *status = 1;
-  char msg[100] = "";
-  snprintf(msg, sizeof(msg), "Send \n%s on \n%s", contract->symbol, TRON_NAME);
-  if (!core_confirmation(msg, tron_send_error)) {
-    return false;
-  }
-
   uint8_t to_address[TRON_INITIAL_ADDRESS_LENGTH] = {0};
   to_address[0] = 0x41;
   uint8_t amount[32];
@@ -230,6 +229,19 @@ static bool parse_whitelist(uint8_t *data,
     return false;
   }
 
+  // in a swap, the token recipient must be the address signed by the server
+  if (use_signature_verification) {
+    if (!exchange_validate_stored_signature(address, sizeof(address))) {
+      return false;
+    }
+  }
+
+  char msg[100] = "";
+  snprintf(msg, sizeof(msg), "Send \n%s on \n%s", contract->symbol, TRON_NAME);
+  if (!core_confirmation(msg, tron_send_error)) {
+    return false;
+  }
+
   if (!core_scroll_page(ui_text_verify_address, address, tron_send_error)) {
     return false;
   }
@@ -238,11 +250,15 @@ static bool parse_whitelist(uint8_t *data,
   char staticBufferInUTF8[200];
   memzero(staticBufferInUTF8, sizeof(staticBufferInUTF8));
   byte_array_to_hex_string(amount, 32, &(staticBufferInUTF8[0]), 65);
-  convert_byte_array_to_decimal_string(64,
-                                       contract->decimal,
-                                       &(staticBufferInUTF8[0]),
-                                       &(staticBufferInUTF8[100]),
-                                       100);
+  if (!convert_byte_array_to_decimal_string(64,
+                                            contract->decimal,
+                                            &(staticBufferInUTF8[0]),
+                                            &(staticBufferInUTF8[100]),
+                                            100)) {
+    tron_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                    ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
 
   char display_amount[200] = "";
   snprintf(display_amount,
@@ -359,7 +375,9 @@ static bool transfer_contract_txn(tron_transaction_contract_t *contract,
   return true;
 }
 
-static bool trigger_smart_contract_txn(tron_transaction_contract_t *contract) {
+static bool trigger_smart_contract_txn(tron_transaction_contract_t *contract,
+                                       int64_t fee_limit,
+                                       bool use_signature_verification) {
   tron_trigger_smart_contract_t trigger_smc_contract =
       TRON_TRIGGER_SMART_CONTRACT_INIT_DEFAULT;
   google_protobuf_any_t any = contract->parameter;
@@ -369,6 +387,16 @@ static bool trigger_smart_contract_txn(tron_transaction_contract_t *contract) {
           &stream, TRON_TRIGGER_SMART_CONTRACT_FIELDS, &trigger_smc_contract)) {
     tron_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                     ERROR_DATA_FLOW_DECODING_FAILED);
+    return false;
+  }
+
+  // TRX or TRC10 tokens sent along with the call are not shown, so only plain
+  // token calls are accepted
+  if (0 != trigger_smc_contract.call_value ||
+      0 != trigger_smc_contract.call_token_value ||
+      0 != trigger_smc_contract.token_id || fee_limit < 0) {
+    tron_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                    ERROR_DATA_FLOW_INVALID_DATA);
     return false;
   }
 
@@ -382,65 +410,32 @@ static bool trigger_smart_contract_txn(tron_transaction_contract_t *contract) {
 
   // user verification
   bool is_verified = 0;
-  if (!parse_whitelist(data, contract_address, &is_verified)) {
+  if (!parse_whitelist(
+          data, contract_address, use_signature_verification, &is_verified)) {
+    return false;
+  }
+  // the recipient of an unverified contract call is not known, so it can not
+  // be checked against the swap signature
+  if (0 == is_verified && use_signature_verification) {
+    tron_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                    ERROR_DATA_FLOW_INVALID_DATA);
     return false;
   }
   if (0 == is_verified && (!parse_unverified(data, contract_address))) {
     return false;
   }
 
-  set_app_flow_status(TRON_SIGN_TXN_STATUS_VERIFY);
-  return true;
-}
-
-static bool transfer_asset_contract_txn(tron_transaction_contract_t *contract) {
-  tron_transfer_asset_contract_t tac_contract =
-      TRON_TRANSFER_ASSET_CONTRACT_INIT_DEFAULT;
-  google_protobuf_any_t any = contract->parameter;
-  pb_istream_t stream = pb_istream_from_buffer(any.value.bytes, any.value.size);
-
-  if (!pb_decode(&stream, TRON_TRANSFER_ASSET_CONTRACT_FIELDS, &tac_contract)) {
-    tron_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                    ERROR_DATA_FLOW_DECODING_FAILED);
-    return false;
-  }
-
-  uint8_t to_address[TRON_INITIAL_ADDRESS_LENGTH] = {0};
-  int64_t amount = 0;
-  char address[TRON_ACCOUNT_ADDRESS_LENGTH + 1] = {0};
-
-  memcpy(&amount, &tac_contract.amount, sizeof(int64_t));
-  memcpy(to_address,
-         (uint8_t *)tac_contract.to_address,
-         TRON_INITIAL_ADDRESS_LENGTH);
-
-  // verify recipient address;
-  if (!base58_encode_check(to_address,
-                           1 + 20,
-                           HASHER_SHA2D,
-                           address,
-                           TRON_ACCOUNT_ADDRESS_LENGTH + 1)) {
-    tron_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 2);
-    return false;
-  }
-
-  delay_scr_init(ui_text_unverified_contract, DELAY_TIME);
-
-  if (!core_scroll_page(ui_text_verify_address, address, tron_send_error)) {
-    return false;
-  }
-
-  // verify recipient amount
-  char amount_string[30] = {'\0'};
+  // up to fee_limit TRX can be burnt for the energy the call uses
+  char fee_string[30] = {'\0'};
   char display[100] = {'\0'};
-
-  snprintf(amount_string, sizeof(amount_string), "%lli", amount);
-  snprintf(display, sizeof(display), "Verify amount\n%s", amount_string);
-
+  double decimal_fee = (double)fee_limit;
+  decimal_fee *= 1e-6;
+  snprintf(fee_string, sizeof(fee_string), "%.6f", decimal_fee);
+  snprintf(
+      display, sizeof(display), UI_TEXT_VERIFY_MAX_FEE, fee_string, TRON_LUNIT);
   if (!core_confirmation(display, tron_send_error)) {
     return false;
   }
-  // TODO: DISPLAY ASSET NAME/TOKEN ID
 
   set_app_flow_status(TRON_SIGN_TXN_STATUS_VERIFY);
   return true;
@@ -470,14 +465,8 @@ bool extract_contract_info(tron_transaction_raw_t *raw_txn,
     }
     case TRON_TRANSACTION_CONTRACT_TRIGGER_SMART_CONTRACT: {
       // TRC20 type
-      if (!trigger_smart_contract_txn(&contract)) {
-        return false;
-      }
-      break;
-    }
-    case TRON_TRANSACTION_CONTRACT_TRANSFER_ASSET_CONTRACT: {
-      // TRC10 type
-      if (!transfer_asset_contract_txn(&contract)) {
+      if (!trigger_smart_contract_txn(
+              &contract, raw_txn->fee_limit, use_signature_verification)) {
         return false;
       }
       break;
@@ -489,4 +478,45 @@ bool extract_contract_info(tron_transaction_raw_t *raw_txn,
     }
   }
   return true;
+}
+
+bool tron_is_own_account_txn(const tron_transaction_raw_t *raw_txn,
+                             const uint8_t public_key[65]) {
+  if (NULL == raw_txn || 1 != raw_txn->contract_count) {
+    return false;
+  }
+  const tron_transaction_contract_t *contract = &raw_txn->contract[0];
+  if (0 != contract->permission_id) {
+    return false;
+  }
+
+  uint8_t owner[TRON_INITIAL_ADDRESS_LENGTH] = {0};
+  pb_istream_t stream = pb_istream_from_buffer(contract->parameter.value.bytes,
+                                               contract->parameter.value.size);
+  switch (contract->type) {
+    case TRON_TRANSACTION_CONTRACT_TRANSFER_CONTRACT: {
+      tron_transfer_contract_t transfer = TRON_TRANSFER_CONTRACT_INIT_ZERO;
+      if (!pb_decode(&stream, TRON_TRANSFER_CONTRACT_FIELDS, &transfer)) {
+        return false;
+      }
+      memcpy(owner, transfer.owner_address, sizeof(owner));
+      break;
+    }
+    case TRON_TRANSACTION_CONTRACT_TRIGGER_SMART_CONTRACT: {
+      tron_trigger_smart_contract_t trigger =
+          TRON_TRIGGER_SMART_CONTRACT_INIT_ZERO;
+      if (!pb_decode(&stream, TRON_TRIGGER_SMART_CONTRACT_FIELDS, &trigger)) {
+        return false;
+      }
+      memcpy(owner, trigger.owner_address, sizeof(owner));
+      break;
+    }
+    default:
+      return false;
+  }
+
+  // address = 0x41 || keccak256(x || y)[12..32)
+  uint8_t digest[32] = {0};
+  keccak_256(public_key + 1, 64, digest);
+  return 0x41 == owner[0] && 0 == memcmp(owner + 1, digest + 12, 20);
 }

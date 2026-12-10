@@ -199,6 +199,7 @@ static bool send_signature(near_query_t *query, const uint8_t *signature);
  * STATIC VARIABLES
  *****************************************************************************/
 static near_txn_context_t *near_txn_context = NULL;
+static bool use_signature_verification = false;
 
 /*****************************************************************************
  * GLOBAL VARIABLES
@@ -242,7 +243,7 @@ static bool validate_request_data(const near_sign_txn_request_t *request) {
          sizeof(request->initiate.wallet_id));
   data.params[32] = EXCHANGE_FLOW_TAG_SEND;
 
-  exchange_app_validate_caq(data);
+  use_signature_verification = exchange_app_validate_caq(data);
 
   return status;
 }
@@ -305,16 +306,42 @@ static bool fetch_valid_input(near_query_t *query) {
   return false;
 }
 
+static bool is_swap_receiver_valid(const near_unsigned_txn *decoded_utxn) {
+  char receiver[200] = "";
+  // the whole receiver must be checked, as it is the account that is credited
+  if (decoded_utxn->receiver_id_length >= sizeof(receiver)) {
+    near_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                    ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+  snprintf(receiver,
+           sizeof(receiver),
+           "%.*s",
+           (int)decoded_utxn->receiver_id_length,
+           (const char *)decoded_utxn->receiver);
+  return exchange_validate_stored_signature(receiver, sizeof(receiver));
+}
+
 static bool get_user_verification(void) {
   const near_unsigned_txn *decoded_utxn = &near_txn_context->decoded_txn;
   bool user_verified = false;
 
   switch (decoded_utxn->actions_type) {
     case NEAR_ACTION_TRANSFER: {
+      // in a swap, the receiver must be the address signed by the server
+      if (use_signature_verification && !is_swap_receiver_valid(decoded_utxn)) {
+        break;
+      }
       user_verified = user_verification_transfer(decoded_utxn);
       break;
     }
     case NEAR_ACTION_FUNCTION_CALL: {
+      // only a transfer can send swap funds to the exchange
+      if (use_signature_verification) {
+        near_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                        ERROR_DATA_FLOW_INVALID_DATA);
+        break;
+      }
       user_verified = user_verification_function(decoded_utxn);
       break;
     }
@@ -349,16 +376,39 @@ static bool sign_txn(uint8_t *signature_buffer) {
              digest);
 
   HDNode t_node = {0};
-  derive_hdnode_from_path(near_txn_context->init_info.derivation_path,
-                          near_txn_context->init_info.derivation_path_count,
-                          ED25519_NAME,
-                          seed,
-                          &t_node);
+  if (!derive_hdnode_from_path(
+          near_txn_context->init_info.derivation_path,
+          near_txn_context->init_info.derivation_path_count,
+          ED25519_NAME,
+          seed,
+          &t_node)) {
+    // never sign with a partly derived (or all-zero) key
+    memzero(digest, sizeof(digest));
+    memzero(seed, sizeof(seed));
+    memzero(&t_node, sizeof(t_node));
+    near_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return false;
+  }
 
   ed25519_public_key public_key = {0};
   ed25519_publickey(t_node.private_key, public_key);
 
-  ed25519_sign(
+  // the signer key in the transaction (which create_account args were checked
+  // against) must be this wallet's key
+  const near_key *signer_key = &near_txn_context->decoded_txn.signer_key;
+  if (NEAR_CURVE_ED25519 != signer_key->key_type ||
+      0 != memcmp(signer_key->key, public_key, sizeof(public_key))) {
+    memzero(digest, sizeof(digest));
+    memzero(seed, sizeof(seed));
+    memzero(&t_node, sizeof(t_node));
+    memzero(public_key, sizeof(public_key));
+    near_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                    ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+
+  // the signature is verified before release (Ed25519 is deterministic)
+  bool status = ed25519_sign_checked(
       digest, sizeof(digest), t_node.private_key, public_key, signature_buffer);
 
   memzero(digest, sizeof(digest));
@@ -366,7 +416,10 @@ static bool sign_txn(uint8_t *signature_buffer) {
   memzero(&t_node, sizeof(t_node));
   memzero(public_key, sizeof(public_key));
 
-  return true;
+  if (!status) {
+    near_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+  }
+  return status;
 }
 
 static bool send_signature(near_query_t *query, const uint8_t *signature) {
@@ -391,6 +444,10 @@ static bool send_signature(near_query_t *query, const uint8_t *signature) {
 
 void near_sign_transaction(near_query_t *query) {
   near_txn_context = (near_txn_context_t *)malloc(sizeof(near_txn_context_t));
+  if (NULL == near_txn_context) {
+    near_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return;
+  }
   memzero(near_txn_context, sizeof(near_txn_context_t));
 
   uint8_t signature[64] = {0};

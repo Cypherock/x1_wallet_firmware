@@ -336,17 +336,35 @@ uint8_t ETH_ExtractArguments(const uint8_t *pAbiPayload,
       } else if (Abi_uint256_array_dynamic_e ==
                  pArgumentAbiType[currArgument]) {
         uint32_t item;
+        ui_display_node *pTailNode = NULL;
         for (item = 0; item < numBytesReturned; item++) {
           uint8_t *pStaticData =
               (uint8_t *)(pDynamicDataPtr + (ABI_ELEMENT_SZ_IN_BYTES * item));
 
-          pAbiDispNode = ABI_Stringify(Abi_uint256_e, pStaticData, 0);
+          // show every element, not just the last one
+          ui_display_node *pItemNode =
+              ABI_Stringify(Abi_uint256_e, pStaticData, 0);
+          if (NULL == pItemNode) {
+            // every element must be shown
+            return ETH_UTXN_BAD_PAYLOAD;
+          }
+          if (NULL == pAbiDispNode) {
+            pAbiDispNode = pItemNode;
+          } else {
+            pTailNode->next = pItemNode;
+          }
+          pTailNode = pItemNode;
         }
       }
     } else /* Static elements can be stringified straight away */
     {
       pAbiDispNode =
           ABI_Stringify(pArgumentAbiType[currArgument], pCurrHeadPtr, 0);
+      // a uint256 that could not be formatted must not be skipped silently
+      if (NULL == pAbiDispNode &&
+          Abi_uint256_e == pArgumentAbiType[currArgument]) {
+        return ETH_UTXN_BAD_PAYLOAD;
+      }
     }
 
     pCurrHeadPtr += ABI_ELEMENT_SZ_IN_BYTES;
