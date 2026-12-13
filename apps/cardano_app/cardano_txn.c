@@ -218,30 +218,30 @@ static bool fetch_valid_transaction(cardano_query_t *query)
 static bool get_user_verification() __attribute__((warn_unused_result));
 
 /**
- * @brief Fetches seed for generating public and private key
- * @details The function internally calls wallet reconstruction sub-flow to get
- * access to the seed.
+ * @brief Fetches the root secret for generating public and private key
+ * @details The function internally calls wallet reconstruction sub-flow and
+ * makes the root secret with the derivation scheme of the request.
  *
  * @param query Reference to an instance of cardano_query_t to store transient
  * request from the host
- * @param seed_out seed recontructed from wallet
- * @return bool Indicating if signature for the provided transaction was
- * successfully generated
- * @retval true If all the seed is generated without any error
- * @retval false If seed failed to generate
+ * @param secret_out Cardano root secret for the requested derivation scheme
+ * @return bool Indicating if the secret was generated
+ * @retval true If the secret is generated without any error
+ * @retval false If the secret failed to generate
  */
-static bool fetch_seed(cardano_query_t *query, uint8_t *seed_out)
+static bool fetch_secret(cardano_query_t *query, uint8_t *secret_out)
     __attribute__((warn_unused_result));
 
 /**
- * @brief signs the transaction for the given seed and writes generated
- * signature to `sig`
+ * @brief signs the transaction with the given root secret and writes the
+ * generated signature to `sig`
  *
- * @param[in] seed Seed to derive keys from
+ * @param[in] secret Cardano root secret to derive keys from
  * @param[out] sig Buffer where generated signature will be written to
  * @return bool Indicating whether derivation and signing was successful or not
  */
-static bool sign_txn(uint8_t *seed, cardano_sign_txn_signature_response_t *sig)
+static bool sign_txn(const uint8_t *secret,
+                     cardano_sign_txn_signature_response_t *sig)
     __attribute__((warn_unused_result));
 
 /**
@@ -251,7 +251,6 @@ static bool sign_txn(uint8_t *seed, cardano_sign_txn_signature_response_t *sig)
  *
  * @param query Reference to an instance of cardano_query_t to store transient
  * request from the host
- * @param seed seed reconstructed from wallet
  * @param sig Reference to the struct having the signature components
  * @return bool Indicating if the signature is sent to the host
  * @retval true If the signature was sent to host successfully
@@ -288,6 +287,12 @@ static bool check_which_request(const cardano_query_t *query,
 
 static bool validate_request_data(const cardano_sign_txn_request_t *request) {
   bool status = true;
+
+  if (!cardano_derivation_scheme_guard(request->initiate.derivation_scheme)) {
+    cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                       ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
 
   if (!cardano_derivation_path_guard(request->initiate.derivation_path,
                                      request->initiate.derivation_path_count)) {
@@ -627,15 +632,15 @@ static bool get_user_verification() {
   return true;
 }
 
-static bool fetch_seed(cardano_query_t *query, uint8_t *seed_out) {
+static bool fetch_secret(cardano_query_t *query, uint8_t *secret_out) {
   if (!cardano_get_query(query, CARDANO_QUERY_SIGN_TXN_TAG)) {
     return false;
   }
 
-  if (!reconstruct_seed(cardano_txn_context->init_info.wallet_id,
-                        seed_out,
-                        cardano_send_error)) {
-    memzero(seed_out, 64);
+  if (!cardano_reconstruct_secret(
+          cardano_txn_context->init_info.wallet_id,
+          cardano_txn_context->init_info.derivation_scheme,
+          secret_out)) {
     return false;
   }
 
@@ -643,14 +648,15 @@ static bool fetch_seed(cardano_query_t *query, uint8_t *seed_out) {
   return true;
 }
 
-static bool sign_txn(uint8_t *seed,
+static bool sign_txn(const uint8_t *secret,
                      cardano_sign_txn_signature_response_t *sig) {
   HDNode hdnode = {0};
   const size_t depth = cardano_txn_context->init_info.derivation_path_count;
   const uint32_t *hd_path = cardano_txn_context->init_info.derivation_path;
 
   /* derive keys */
-  if (!derive_hdnode_from_path_cardano(hd_path, depth, seed, &hdnode)) {
+  if (!derive_hdnode_from_path_cardano(hd_path, depth, secret, &hdnode)) {
+    memzero(&hdnode, sizeof(hdnode));
     return false;
   }
 
@@ -662,7 +668,6 @@ static bool sign_txn(uint8_t *seed,
                    hdnode.private_key_extension,
                    hdnode.public_key + 1,
                    sig->signature);
-  memzero(seed, 64);
   memzero(&hdnode, sizeof(hdnode));
   return true;
 }
@@ -697,13 +702,14 @@ void cardano_sign_transaction(cardano_query_t *query) {
   memzero(cardano_txn_context, sizeof(cardano_txn_context_t));
 
   cardano_sign_txn_signature_response_t sig = {0};
-  uint8_t seed[64] = {0};
+  uint8_t secret[CARDANO_SECRET_LENGTH] = {0};
 
   if (handle_initiate_query(query) && fetch_valid_transaction(query) &&
-      get_user_verification() && fetch_seed(query, seed) &&
-      sign_txn(seed, &sig) && send_signature(query, &sig)) {
+      get_user_verification() && fetch_secret(query, secret) &&
+      sign_txn(secret, &sig) && send_signature(query, &sig)) {
     delay_scr_init(ui_text_check_cysync, DELAY_TIME);
   }
+  memzero(secret, sizeof(secret));
 
   if (NULL != cardano_txn_context->transaction) {
     free(cardano_txn_context->transaction);

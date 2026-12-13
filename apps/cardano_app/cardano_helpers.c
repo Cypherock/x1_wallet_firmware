@@ -72,7 +72,10 @@
 #include "cardano/get_public_key.pb.h"
 #include "cardano_context.h"
 #include "cardano_priv.h"
+#include "cardano_api.h"
 #include "coin_utils.h"
+#include "memzero.h"
+#include "reconstruct_wallet_flow.h"
 #include "segwit_addr.h"
 
 /*****************************************************************************
@@ -229,4 +232,30 @@ bool get_payment_addr(const uint8_t stake_pub_key[CARDANO_PUBLIC_KEY_SIZE],
 
 double ada_from_lovelace(const uint64_t lovelace) {
   return (double)lovelace * 1e-6;
+}
+
+bool cardano_derivation_scheme_guard(cardano_derivation_scheme_t scheme) {
+  return CARDANO_DERIVATION_SCHEME_LEDGER == scheme ||
+         CARDANO_DERIVATION_SCHEME_ICARUS == scheme;
+}
+
+bool cardano_reconstruct_secret(const uint8_t *wallet_id,
+                                cardano_derivation_scheme_t scheme,
+                                uint8_t secret_out[CARDANO_SECRET_LENGTH]) {
+  bool status = false;
+
+  if (CARDANO_DERIVATION_SCHEME_ICARUS == scheme) {
+    status = reconstruct_cardano_icarus_secret(
+        wallet_id, secret_out, cardano_send_error);
+  } else {
+    uint8_t seed[64] = {0};
+    status = reconstruct_seed(wallet_id, seed, cardano_send_error) &&
+             1 == secret_from_seed_cardano_ledger(seed, sizeof(seed), secret_out);
+    memzero(seed, sizeof(seed));
+  }
+
+  if (!status) {
+    memzero(secret_out, CARDANO_SECRET_LENGTH);
+  }
+  return status;
 }
