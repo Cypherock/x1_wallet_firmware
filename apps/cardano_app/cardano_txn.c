@@ -233,31 +233,38 @@ static bool fetch_secret(cardano_query_t *query, uint8_t *secret_out)
     __attribute__((warn_unused_result));
 
 /**
- * @brief signs the transaction with the given root secret and writes the
- * generated signature to `sig`
+ * @brief Checks the signing key paths of the initiate request
+ * @details Every path has to pass cardano_signing_path_guard, all paths have to
+ * use the same account and no path may be repeated.
  *
- * @param[in] secret Cardano root secret to derive keys from
- * @param[out] sig Buffer where generated signature will be written to
- * @return bool Indicating whether derivation and signing was successful or not
+ * @param[in] request The initiate request received from the host
+ * @return bool Indicating whether the paths are valid
  */
-static bool sign_txn(const uint8_t *secret,
-                     cardano_sign_txn_signature_response_t *sig)
+static bool validate_signing_paths(
+    const cardano_sign_txn_initiate_request_t *request)
     __attribute__((warn_unused_result));
 
 /**
- * @brief Sends the generated signature to the host
- * @details The function internally updates the unsigned transaction with a
- * recent blockhash and signs the transaction before sending to the host
+ * @brief Signs the transaction hash once per requested path
+ * @details The signatures are stored in cardano_txn_context so the root secret
+ * can be cleared before any of them is sent to the host.
+ *
+ * @param[in] secret Cardano root secret to derive keys from
+ * @return bool Indicating whether derivation and signing was successful or not
+ */
+static bool sign_txn(const uint8_t *secret) __attribute__((warn_unused_result));
+
+/**
+ * @brief Sends the signatures to the host, one per signature request
+ * @details The signatures are sent in the order of the requested paths.
  *
  * @param query Reference to an instance of cardano_query_t to store transient
  * request from the host
- * @param sig Reference to the struct having the signature components
- * @return bool Indicating if the signature is sent to the host
- * @retval true If the signature was sent to host successfully
+ * @return bool Indicating if every signature is sent to the host
+ * @retval true If all signatures were sent to host successfully
  * @retval false If the host responded with unknown/wrong query
  */
-static bool send_signature(cardano_query_t *query,
-                           cardano_sign_txn_signature_response_t *sig)
+static bool send_signatures(cardano_query_t *query)
     __attribute__((warn_unused_result));
 
 /*****************************************************************************
@@ -285,6 +292,37 @@ static bool check_which_request(const cardano_query_t *query,
   return true;
 }
 
+static bool validate_signing_paths(
+    const cardano_sign_txn_initiate_request_t *request) {
+  const pb_size_t count = request->derivation_paths_count;
+  if (0 == count || CARDANO_MAX_SIGNING_KEYS < count) {
+    return false;
+  }
+
+  const uint32_t account =
+      request->derivation_paths[0].path[CARDANO_ACCOUNT_INDEX_POS];
+
+  for (pb_size_t index = 0; index < count; index++) {
+    const cardano_sign_txn_derivation_path_t *path =
+        &request->derivation_paths[index];
+
+    if (!cardano_signing_path_guard(path->path, path->path_count) ||
+        account != path->path[CARDANO_ACCOUNT_INDEX_POS]) {
+      return false;
+    }
+
+    for (pb_size_t other = 0; other < index; other++) {
+      if (0 == memcmp(path->path,
+                      request->derivation_paths[other].path,
+                      sizeof(path->path))) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
 static bool validate_request_data(const cardano_sign_txn_request_t *request) {
   bool status = true;
 
@@ -294,8 +332,7 @@ static bool validate_request_data(const cardano_sign_txn_request_t *request) {
     return false;
   }
 
-  if (!cardano_derivation_path_guard(request->initiate.derivation_path,
-                                     request->initiate.derivation_path_count)) {
+  if (!validate_signing_paths(&request->initiate)) {
     cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                        ERROR_DATA_FLOW_INVALID_DATA);
     status = false;
@@ -648,47 +685,55 @@ static bool fetch_secret(cardano_query_t *query, uint8_t *secret_out) {
   return true;
 }
 
-static bool sign_txn(const uint8_t *secret,
-                     cardano_sign_txn_signature_response_t *sig) {
+static bool sign_txn(const uint8_t *secret) {
+  const cardano_sign_txn_initiate_request_t *init_info =
+      &cardano_txn_context->init_info;
   HDNode hdnode = {0};
-  const size_t depth = cardano_txn_context->init_info.derivation_path_count;
-  const uint32_t *hd_path = cardano_txn_context->init_info.derivation_path;
 
-  /* derive keys */
-  if (!derive_hdnode_from_path_cardano(hd_path, depth, secret, &hdnode)) {
+  for (pb_size_t index = 0; index < init_info->derivation_paths_count;
+       index++) {
+    const cardano_sign_txn_derivation_path_t *path =
+        &init_info->derivation_paths[index];
+
+    /* derive keys */
+    if (!derive_hdnode_from_path_cardano(
+            path->path, path->path_count, secret, &hdnode)) {
+      memzero(&hdnode, sizeof(hdnode));
+      return false;
+    }
+
+    /* sign */
+    ed25519_sign_ext(cardano_txn_context->transaction_hash,
+                     CARDANO_HASHED_TXN_SIZE,
+                     hdnode.private_key,
+                     hdnode.private_key_extension,
+                     hdnode.public_key + 1,
+                     cardano_txn_context->signatures[index]);
     memzero(&hdnode, sizeof(hdnode));
-    return false;
   }
 
-  /* sign */
-  hdnode_fill_public_key(&hdnode);
-  ed25519_sign_ext(cardano_txn_context->transaction_hash,
-                   CARDANO_HASHED_TXN_SIZE,
-                   hdnode.private_key,
-                   hdnode.private_key_extension,
-                   hdnode.public_key + 1,
-                   sig->signature);
-  memzero(&hdnode, sizeof(hdnode));
   return true;
 }
 
-static bool send_signature(cardano_query_t *query,
-                           cardano_sign_txn_signature_response_t *sig) {
-  /* verify request from host */
-  if (!cardano_get_query(query, CARDANO_QUERY_SIGN_TXN_TAG) ||
-      !check_which_request(query, CARDANO_SIGN_TXN_REQUEST_SIGNATURE_TAG)) {
-    return false;
+static bool send_signatures(cardano_query_t *query) {
+  const pb_size_t count = cardano_txn_context->init_info.derivation_paths_count;
+
+  for (pb_size_t index = 0; index < count; index++) {
+    /* verify request from host */
+    if (!cardano_get_query(query, CARDANO_QUERY_SIGN_TXN_TAG) ||
+        !check_which_request(query, CARDANO_SIGN_TXN_REQUEST_SIGNATURE_TAG)) {
+      return false;
+    }
+
+    cardano_result_t result = init_cardano_result(CARDANO_RESULT_SIGN_TXN_TAG);
+    result.sign_txn.which_response = CARDANO_SIGN_TXN_RESPONSE_SIGNATURE_TAG;
+    memcpy(result.sign_txn.signature.signature,
+           cardano_txn_context->signatures[index],
+           CARDANO_SIGNATURE_SIZE);
+
+    cardano_send_result(&result);
   }
 
-  cardano_result_t result = init_cardano_result(CARDANO_RESULT_SIGN_TXN_TAG);
-  result.sign_txn.which_response = CARDANO_SIGN_TXN_RESPONSE_SIGNATURE_TAG;
-
-  /* copy to result */
-  memcpy(&result.sign_txn.signature,
-         sig,
-         sizeof(cardano_sign_txn_signature_response_t));
-
-  cardano_send_result(&result);
   return true;
 }
 
@@ -701,13 +746,19 @@ void cardano_sign_transaction(cardano_query_t *query) {
       (cardano_txn_context_t *)malloc(sizeof(cardano_txn_context_t));
   memzero(cardano_txn_context, sizeof(cardano_txn_context_t));
 
-  cardano_sign_txn_signature_response_t sig = {0};
   uint8_t secret[CARDANO_SECRET_LENGTH] = {0};
 
   if (handle_initiate_query(query) && fetch_valid_transaction(query) &&
-      get_user_verification() && fetch_secret(query, secret) &&
-      sign_txn(secret, &sig) && send_signature(query, &sig)) {
-    delay_scr_init(ui_text_check_cysync, DELAY_TIME);
+      get_user_verification() && fetch_secret(query, secret)) {
+    const bool signed_txn = sign_txn(secret);
+    /* no need for the secret while the host collects the signatures */
+    memzero(secret, sizeof(secret));
+
+    if (!signed_txn) {
+      cardano_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    } else if (send_signatures(query)) {
+      delay_scr_init(ui_text_check_cysync, DELAY_TIME);
+    }
   }
   memzero(secret, sizeof(secret));
 

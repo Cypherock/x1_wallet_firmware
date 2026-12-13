@@ -44,6 +44,8 @@ typedef struct {
   cardano_parsed_info parsed_txn;
   /* hashed transaction: this is signed */
   uint8_t transaction_hash[CARDANO_HASHED_TXN_SIZE];
+  /* one signature per init_info.derivation_paths entry */
+  uint8_t signatures[CARDANO_MAX_SIGNING_KEYS][CARDANO_SIGNATURE_SIZE];
 } cardano_txn_context_t;
 
 /*****************************************************************************
