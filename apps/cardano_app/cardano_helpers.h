@@ -78,6 +78,21 @@ bool cardano_derivation_path_guard(const uint32_t *path, uint8_t levels)
     __attribute__((warn_unused_result));
 
 /**
+ * @brief Verifies a cardano account derivation path
+ * @details Only m/1852'/1815'/a' with the account a' between 0' and 99' is
+ * accepted, the same accounts allowed by cardano_derivation_path_guard.
+ *
+ * @param[in] path      The derivation path as an uint32 array
+ * @param[in] levels    The number of levels in the derivation path
+ *
+ * @return bool  Indicates if the provided derivation path is valid
+ * @retval true  Derivation path is valid
+ * @retval false Derivation path is invalid
+ */
+bool cardano_account_path_guard(const uint32_t *path, uint8_t levels)
+    __attribute__((warn_unused_result));
+
+/**
  * @brief Converts payment derivation path into stake derivation path
  *
  * @param[in] payment_path     Payment address derivation path
