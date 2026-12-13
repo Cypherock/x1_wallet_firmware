@@ -152,6 +152,19 @@ bool cardano_derivation_path_guard(const uint32_t *path, uint8_t levels) {
   return status;
 }
 
+bool cardano_account_path_guard(const uint32_t *path, uint8_t levels) {
+  if (CARDANO_ACCOUNT_DEPTH != levels) {
+    return false;
+  }
+
+  uint32_t purpose = path[CARDANO_PURPOSE_INDEX_POS];
+  uint32_t coin = path[CARDANO_COIN_INDEX_POS];
+  uint32_t account = path[CARDANO_ACCOUNT_INDEX_POS];
+
+  return (CARDANO_PURPOSE_INDEX == purpose && CARDANO_COIN_INDEX == coin &&
+          is_hardened(account) && account <= CARDANO_ACCOUNT_INDEX_MAX);
+}
+
 void stake_derv_from_payment(
     const cardano_get_public_keys_derivation_path_t *payment_path,
     cardano_get_public_keys_derivation_path_t *out_stake_path) {

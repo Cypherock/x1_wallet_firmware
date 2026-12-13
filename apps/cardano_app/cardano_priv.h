@@ -72,4 +72,13 @@ void cardano_get_pub_keys(cardano_query_t *query);
  */
 void cardano_sign_transaction(cardano_query_t *query);
 
+/**
+ * @brief Handler for Cardano account xpub export.
+ * @details This flow expects CARDANO_GET_ACCOUNT_XPUBS_REQUEST_INITIATE_TAG as
+ * initial query, otherwise the flow is aborted
+ *
+ * @param query object for account xpub query
+ */
+void cardano_get_account_xpubs(cardano_query_t *query);
+
 #endif    // CARDANO_PRIV_H

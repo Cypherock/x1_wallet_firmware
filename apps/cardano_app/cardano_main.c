@@ -139,6 +139,10 @@ void cardano_main(usb_event_t usb_event, const void *cardano_app_config) {
       cardano_sign_transaction(&query);
       break;
     }
+    case CARDANO_QUERY_GET_ACCOUNT_XPUBS_TAG: {
+      cardano_get_account_xpubs(&query);
+      break;
+    }
     /* Incase we encounter an invalid query */
     default: {
       cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,

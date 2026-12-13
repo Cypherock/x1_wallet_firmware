@@ -1,0 +1,7 @@
+# Options for file common/cypherock-common/proto/cardano/get_account_xpubs.proto
+cardano.GetAccountXpubsDerivationPath.path type:FT_STATIC max_count:3 fixed_length:true
+cardano.GetAccountXpubsIntiateRequest.wallet_id type:FT_STATIC max_size:32 fixed_length:true
+cardano.GetAccountXpubsIntiateRequest.derivation_paths type:FT_STATIC max_count:30 fixed_length:true
+cardano.GetAccountXpubsResultResponse.xpubs type:FT_STATIC max_count:10
+cardano.AccountXpub.public_key type:FT_STATIC max_size:32 fixed_length:true
+cardano.AccountXpub.chain_code type:FT_STATIC max_size:32 fixed_length:true
