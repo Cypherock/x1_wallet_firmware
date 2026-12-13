@@ -67,19 +67,14 @@
 #include <string.h>
 
 #include "bip32.h"
+#include "blake2b.h"
 #include "cardano/core.pb.h"
 #include "cardano/sign_txn.pb.h"
 #include "cardano_api.h"
 #include "cardano_context.h"
 #include "cardano_helpers.h"
 #include "cardano_priv.h"
-#include "cbor.h"
-#include "cbor/arrays.h"
-#include "cbor/common.h"
-#include "cbor/data.h"
-#include "cbor/ints.h"
-#include "cbor/maps.h"
-#include "cbor/strings.h"
+#include "cardano_txn_parser.h"
 #include "coin_utils.h"
 #include "common.pb.h"
 #include "composable_app_queue.h"
@@ -105,9 +100,6 @@ cardano_txn_context_t *cardano_txn_context = NULL;
 /*****************************************************************************
  * PRIVATE MACROS AND DEFINES
  *****************************************************************************/
-
-#define CBOR_TXN_BODY_OUTPUTS_KEY_PAIR_ID 1
-#define CBOR_TXN_BODY_FEES_KEY_PAIR_ID 2
 
 /*****************************************************************************
  * PRIVATE TYPEDEFS
@@ -172,21 +164,6 @@ static void send_response(const pb_size_t which_response);
  */
 static bool handle_initiate_query(const cardano_query_t *query)
     __attribute__((warn_unused_result));
-
-/**
- * @brief Parses cbor encoded raw cardano transaction
- *
- * @param txn[in]              Raw cbor encoded transaction
- * @param txn_size[in]         Transaction buffer size
- * @param out_parsed_txn[out]  Reference to @ref cardano_parsed_txn where parsed
- * txn will be stored
- *
- * @returns Bool Indicating whether succeeded or failed
- */
-static bool cardano_parse_and_hash_txn_from_cbor(
-    uint8_t *txn,
-    size_t txn_size,
-    cardano_txn_context_t *out_txn_context) __attribute__((warn_unused_result));
 
 /**
  * @brief Fetches complete raw transaction to be signed for verification
@@ -335,7 +312,7 @@ static bool validate_request_data(const cardano_sign_txn_request_t *request) {
   if (!validate_signing_paths(&request->initiate)) {
     cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                        ERROR_DATA_FLOW_INVALID_DATA);
-    status = false;
+    return false;
   }
 
   caq_node_data_t data = {.applet_id = get_applet_id()};
@@ -393,155 +370,6 @@ static bool handle_initiate_query(const cardano_query_t *query) {
   return true;
 }
 
-static bool cardano_parse_and_hash_txn_from_cbor(
-    uint8_t *txn,
-    size_t txn_size,
-    cardano_txn_context_t *out_txn_context) {
-  /* get txn body  */
-  struct cbor_load_result result;
-  cbor_item_t *txn_body_cbor = cbor_load(txn, txn_size, &result);
-
-  if (CBOR_ERR_NONE != result.error.code) {
-    return false;
-  }
-
-  /* extract and store fields */
-
-  /* should be a map */
-  if (!cbor_isa_map(txn_body_cbor)) {
-    return false;
-  }
-
-  size_t txn_body_key_value_count = cbor_map_size(txn_body_cbor);
-
-  /* should have at least 4 elements */
-  if (4 > txn_body_key_value_count) {
-    return false;
-  }
-
-  /* txn body key value pairs */
-  struct cbor_pair *txn_body_key_value = cbor_map_handle(txn_body_cbor);
-
-  for (size_t i = 0; i < txn_body_key_value_count; i++) {
-    /* get key value pair */
-    struct cbor_pair *key_pair = &txn_body_key_value[i];
-
-    /* key is always a uint */
-    if (!cbor_isa_uint(key_pair->key)) {
-      return false;
-    }
-
-    uint64_t key_value_pair_id = cbor_get_int(key_pair->key);
-    switch (key_value_pair_id) {
-        /* outputs */
-      case CBOR_TXN_BODY_OUTPUTS_KEY_PAIR_ID: {
-        /* should be an array of outputs */
-        if (!cbor_isa_array(key_pair->value)) {
-          return false;
-        }
-
-        size_t outputs_size = cbor_array_size(key_pair->value);
-
-        /* there should be atleast 1 output */
-        if (0 >= outputs_size) {
-          return false;
-        }
-
-        out_txn_context->parsed_txn.outputs_count = outputs_size;
-        out_txn_context->parsed_txn.outputs =
-            (cardano_output *)malloc(sizeof(cardano_output) * outputs_size);
-
-        /* for each output in outputs */
-        for (size_t output_i = 0; output_i < outputs_size; output_i++) {
-          cbor_item_t *output = cbor_array_get(key_pair->value, output_i);
-
-          /* each output is a array of 2 elements */
-          if (!cbor_isa_array(output) || cbor_array_size(output) != 2) {
-            return false;
-          }
-
-          /* first element is the raw address bytes */
-          cbor_item_t *raw_addr_wrapped = cbor_array_get(output, 0);
-          if (!cbor_isa_bytestring(raw_addr_wrapped)) {
-            return false;
-          }
-
-          const size_t raw_addr_len = cbor_bytestring_length(raw_addr_wrapped);
-          uint8_t *raw_addr = cbor_bytestring_handle(raw_addr_wrapped);
-          if (1 > raw_addr_len) {
-            return false;
-          }
-
-          /* header: high nibble = address type, low nibble = network id
-           *   0-3: base (payment + stake credential)  -> 57 bytes
-           *   6-7: enterprise (payment credential)    -> 29 bytes
-           *   others (pointer, reward, byron) are not accepted as outputs */
-          const uint8_t addr_type = raw_addr[0] >> 4;
-          const uint8_t addr_network = raw_addr[0] & 0x0f;
-          const size_t expected_len =
-              (addr_type <= 3)                      ? 57
-              : (addr_type == 6 || addr_type == 7) ? 29
-                                                    : 0;
-
-          if (0 == expected_len || raw_addr_len != expected_len ||
-              CARDANO_NETWORK_ID != addr_network) {
-            return false;
-          }
-
-          /* convert to 5 bit symbols: ceil(57 * 8 / 5) = 92 */
-          uint8_t raw_addr_5bit[96];
-          size_t raw_addr_5bit_len = 0;
-          if (!convert_bits_bech32(
-                  raw_addr_5bit, &raw_addr_5bit_len, raw_addr, raw_addr_len)) {
-            return false;
-          }
-
-          /* bech32 encode */
-          if (!bech32_encode(
-                  (char *)&out_txn_context->parsed_txn.outputs[output_i]
-                      .receiver_addr,
-                  PAYMENT_BECH32_PREFIX,
-                  raw_addr_5bit,
-                  raw_addr_5bit_len)) {
-            return false;
-          }
-
-          /* amount */
-          cbor_item_t *sending_amount = cbor_array_get(output, 1);
-          if (!cbor_isa_uint(sending_amount)) {
-            return false;
-          }
-
-          out_txn_context->parsed_txn.outputs[output_i].receive_amount =
-              cbor_get_int(sending_amount);
-        }
-        break;
-      }
-
-        /* fees  */
-      case CBOR_TXN_BODY_FEES_KEY_PAIR_ID: {
-        if (!cbor_isa_uint(key_pair->value)) {
-          return false;
-        }
-
-        out_txn_context->parsed_txn.fees = cbor_get_int(key_pair->value);
-        break;
-      }
-      default:
-        break;
-    }
-  }
-
-  /* hash */
-  blake2b(txn,
-          txn_size,
-          out_txn_context->transaction_hash,
-          CARDANO_HASHED_TXN_SIZE);
-  /* cleanup */
-  cbor_decref(&txn_body_cbor);
-  return true;
-}
-
 static bool fetch_valid_transaction(cardano_query_t *query) {
   uint32_t total_txn_size = cardano_txn_context->init_info.transaction_size;
   const cardano_sign_txn_data_t *txn_data = &query->sign_txn.txn_data;
@@ -550,8 +378,20 @@ static bool fetch_valid_transaction(cardano_query_t *query) {
 
   uint32_t read_size = 0;
   cardano_result_t response = init_cardano_result(CARDANO_RESULT_SIGN_TXN_TAG);
+
+  /* no valid transaction is larger, and the size comes from the host */
+  if (0 == total_txn_size || CARDANO_MAX_TXN_SIZE < total_txn_size) {
+    cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                       ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+
   /* allocate mem for storing entire trnsaction */
   cardano_txn_context->transaction = (uint8_t *)malloc(total_txn_size);
+  if (NULL == cardano_txn_context->transaction) {
+    cardano_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return false;
+  }
 
   for (;;) {
     /* invalid request? */
@@ -598,13 +438,19 @@ static bool fetch_valid_transaction(cardano_query_t *query) {
     return false;
   }
 
-  if (!cardano_parse_and_hash_txn_from_cbor(cardano_txn_context->transaction,
-                                            total_txn_size,
-                                            cardano_txn_context)) {
+  if (!cardano_parse_txn_body(cardano_txn_context->transaction,
+                              total_txn_size,
+                              &cardano_txn_context->parsed_txn)) {
     cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                        ERROR_DATA_FLOW_INVALID_DATA);
     return false;
   }
+
+  /* the transaction id, which is what gets signed */
+  blake2b(cardano_txn_context->transaction,
+          total_txn_size,
+          cardano_txn_context->transaction_hash,
+          CARDANO_HASHED_TXN_SIZE);
 
   return true;
 }
@@ -616,9 +462,12 @@ static bool get_user_verification() {
 
   char display[100] = {'\0'};
 
+  int recipient = 0;
   for (size_t output_i = 0;
        output_i < cardano_txn_context->parsed_txn.outputs_count;
        output_i++) {
+    recipient++;
+
     memcpy(to_address,
            cardano_txn_context->parsed_txn.outputs[output_i].receiver_addr,
            CARDANO_PAYMENT_ADDR_LENGTH);
@@ -632,7 +481,7 @@ static bool get_user_verification() {
 
     char title[30] = {0};
     (void)snprintf(
-        title, sizeof(title), "%s #%d", ui_text_verify_address, output_i + 1);
+        title, sizeof(title), "%s #%d", ui_text_verify_address, recipient);
     if (!core_scroll_page(title, to_address, cardano_send_error)) {
       return false;
     }
@@ -645,7 +494,7 @@ static bool get_user_verification() {
     (void)snprintf(display,
                    sizeof(display),
                    "Verify amount #%d\n%s\n%s",
-                   output_i + 1,
+                   recipient,
                    amount_string,
                    CARDANO_LUNIT);
 
@@ -744,6 +593,10 @@ static bool send_signatures(cardano_query_t *query) {
 void cardano_sign_transaction(cardano_query_t *query) {
   cardano_txn_context =
       (cardano_txn_context_t *)malloc(sizeof(cardano_txn_context_t));
+  if (NULL == cardano_txn_context) {
+    cardano_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return;
+  }
   memzero(cardano_txn_context, sizeof(cardano_txn_context_t));
 
   uint8_t secret[CARDANO_SECRET_LENGTH] = {0};
@@ -765,12 +618,6 @@ void cardano_sign_transaction(cardano_query_t *query) {
   if (NULL != cardano_txn_context->transaction) {
     free(cardano_txn_context->transaction);
     cardano_txn_context->transaction = NULL;
-  }
-
-  if (NULL != cardano_txn_context->parsed_txn.outputs) {
-    free(cardano_txn_context->parsed_txn.outputs);
-    cardano_txn_context->parsed_txn.outputs = NULL;
-    cardano_txn_context->parsed_txn.outputs_count = 0;
   }
 
   if (NULL != cardano_txn_context) {
