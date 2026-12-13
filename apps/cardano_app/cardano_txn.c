@@ -166,6 +166,26 @@ static bool handle_initiate_query(const cardano_query_t *query)
     __attribute__((warn_unused_result));
 
 /**
+ * @brief Marks the change output declared in the initiate request
+ * @details The output has to exist, be a base address and not be the only
+ * output: the user has to see at least one recipient.
+ *
+ * @return bool Indicating if the change output is acceptable
+ */
+static bool mark_change_output(void) __attribute__((warn_unused_result));
+
+/**
+ * @brief Checks that the change output pays the account's own address
+ * @details Derives the payment key at the change path and the account's stake
+ * key, and compares the resulting base address with the change output.
+ *
+ * @param[in] secret Cardano root secret to derive keys from
+ * @return bool Indicating if the change output belongs to the account
+ */
+static bool verify_change_output(const uint8_t *secret)
+    __attribute__((warn_unused_result));
+
+/**
  * @brief Fetches complete raw transaction to be signed for verification
  * @details The function will try to fetch the transaction by referring to the
  * declared size in cardano_txn_context. The function will store complete
@@ -315,6 +335,17 @@ static bool validate_request_data(const cardano_sign_txn_request_t *request) {
     return false;
   }
 
+  /* the change has to go to the account that signs */
+  const cardano_sign_txn_change_output_t *change = &request->initiate.change;
+  if (request->initiate.has_change &&
+      (!cardano_signing_path_guard(change->path, change->path_count) ||
+       request->initiate.derivation_paths[0].path[CARDANO_ACCOUNT_INDEX_POS] !=
+           change->path[CARDANO_ACCOUNT_INDEX_POS])) {
+    cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                       ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+
   caq_node_data_t data = {.applet_id = get_applet_id()};
 
   memzero(data.params, sizeof(data.params));
@@ -440,7 +471,8 @@ static bool fetch_valid_transaction(cardano_query_t *query) {
 
   if (!cardano_parse_txn_body(cardano_txn_context->transaction,
                               total_txn_size,
-                              &cardano_txn_context->parsed_txn)) {
+                              &cardano_txn_context->parsed_txn) ||
+      !mark_change_output()) {
     cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                        ERROR_DATA_FLOW_INVALID_DATA);
     return false;
@@ -455,6 +487,69 @@ static bool fetch_valid_transaction(cardano_query_t *query) {
   return true;
 }
 
+static bool mark_change_output(void) {
+  const cardano_sign_txn_initiate_request_t *init_info =
+      &cardano_txn_context->init_info;
+  cardano_parsed_info *parsed = &cardano_txn_context->parsed_txn;
+
+  if (!init_info->has_change) {
+    return true;
+  }
+
+  const uint32_t index = init_info->change.output_index;
+  if (parsed->outputs_count <= index || 2 > parsed->outputs_count) {
+    return false;
+  }
+
+  cardano_output *output = &parsed->outputs[index];
+  /* only a key based base address can be the account's own */
+  if (CARDANO_BASE_ADDR_SIZE != output->raw_addr_len ||
+      0 != (output->raw_addr[0] >> 4)) {
+    return false;
+  }
+
+  output->is_change = true;
+  return true;
+}
+
+static bool verify_change_output(const uint8_t *secret) {
+  const cardano_sign_txn_initiate_request_t *init_info =
+      &cardano_txn_context->init_info;
+
+  if (!init_info->has_change) {
+    return true;
+  }
+
+  const cardano_sign_txn_change_output_t *change = &init_info->change;
+  const cardano_output *output =
+      &cardano_txn_context->parsed_txn.outputs[change->output_index];
+
+  /* the stake key of the same account: m/1852'/1815'/account'/2/0 */
+  uint32_t stake_path[CARDANO_IMPLICIT_ACCOUNT_DEPTH] = {0};
+  memcpy(stake_path, change->path, sizeof(stake_path));
+  stake_path[CARDANO_CHANGE_INDEX_POS] = CARDANO_CHANGE_INDEX_STAKE;
+  stake_path[CARDANO_WALLET_INDEX_POS] = 0;
+
+  HDNode payment_node = {0};
+  HDNode stake_node = {0};
+  uint8_t address[CARDANO_PAYMENT_ADDR_LENGTH] = {0};
+
+  bool status =
+      derive_hdnode_from_path_cardano(
+          change->path, change->path_count, secret, &payment_node) &&
+      derive_hdnode_from_path_cardano(
+          stake_path, CARDANO_IMPLICIT_ACCOUNT_DEPTH, secret, &stake_node) &&
+      get_payment_addr(
+          stake_node.public_key + 1, payment_node.public_key + 1, address) &&
+      0 == strncmp((const char *)address,
+                   (const char *)output->receiver_addr,
+                   sizeof(address));
+
+  memzero(&payment_node, sizeof(payment_node));
+  memzero(&stake_node, sizeof(stake_node));
+  return status;
+}
+
 static bool get_user_verification() {
   /* verify amount, addr for each receipt */
   char to_address[CARDANO_PAYMENT_ADDR_LENGTH + 1] = {0};
@@ -466,6 +561,10 @@ static bool get_user_verification() {
   for (size_t output_i = 0;
        output_i < cardano_txn_context->parsed_txn.outputs_count;
        output_i++) {
+    /* the change is checked against the account's keys before signing */
+    if (cardano_txn_context->parsed_txn.outputs[output_i].is_change) {
+      continue;
+    }
     recipient++;
 
     memcpy(to_address,
@@ -603,11 +702,17 @@ void cardano_sign_transaction(cardano_query_t *query) {
 
   if (handle_initiate_query(query) && fetch_valid_transaction(query) &&
       get_user_verification() && fetch_secret(query, secret)) {
-    const bool signed_txn = sign_txn(secret);
+    /* the change was not shown, so it has to be ours before anything is
+     * signed */
+    const bool is_change_valid = verify_change_output(secret);
+    const bool signed_txn = is_change_valid && sign_txn(secret);
     /* no need for the secret while the host collects the signatures */
     memzero(secret, sizeof(secret));
 
-    if (!signed_txn) {
+    if (!is_change_valid) {
+      cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                         ERROR_DATA_FLOW_INVALID_DATA);
+    } else if (!signed_txn) {
       cardano_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
     } else if (send_signatures(query)) {
       delay_scr_init(ui_text_check_cysync, DELAY_TIME);
