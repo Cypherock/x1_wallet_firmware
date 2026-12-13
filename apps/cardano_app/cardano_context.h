@@ -27,6 +27,7 @@
 #define CARDANO_COIN_INDEX (0x80000000 + 1815)         // 1815'
 #define CARDANO_ACCOUNT_INDEX_MAX (0x80000000 + 99)    // 99'
 #define CARDANO_CHANGE_INDEX_PAYMENT 0                 // 0
+#define CARDANO_CHANGE_INDEX_INTERNAL 1                // 1
 #define CARDANO_CHANGE_INDEX_STAKE 2                   // 2
 
 /*
@@ -48,6 +49,9 @@
 #define CARDANO_PUBLIC_KEY_SIZE 32
 #define CARDANO_CHAIN_CODE_SIZE 32
 #define CARDANO_HASHED_TXN_SIZE 32
+#define CARDANO_SIGNATURE_SIZE 64
+/* keys that may sign one transaction, see SignTxnInitiateRequest */
+#define CARDANO_MAX_SIGNING_KEYS 32
 
 #define CARDANO_STAKE_ADDR_DRV_CONST 0xe0
 #define CARDANO_NETWORK_ID_TESTNET 0x00

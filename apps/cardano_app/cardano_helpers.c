@@ -165,6 +165,20 @@ bool cardano_account_path_guard(const uint32_t *path, uint8_t levels) {
           is_hardened(account) && account <= CARDANO_ACCOUNT_INDEX_MAX);
 }
 
+bool cardano_signing_path_guard(const uint32_t *path, uint8_t levels) {
+  if (CARDANO_IMPLICIT_ACCOUNT_DEPTH != levels) {
+    return false;
+  }
+
+  uint32_t change = path[CARDANO_CHANGE_INDEX_POS];
+  uint32_t index = path[CARDANO_WALLET_INDEX_POS];
+
+  return cardano_account_path_guard(path, CARDANO_ACCOUNT_DEPTH) &&
+         (CARDANO_CHANGE_INDEX_PAYMENT == change ||
+          CARDANO_CHANGE_INDEX_INTERNAL == change) &&
+         is_non_hardened(index);
+}
+
 void stake_derv_from_payment(
     const cardano_get_public_keys_derivation_path_t *payment_path,
     cardano_get_public_keys_derivation_path_t *out_stake_path) {
