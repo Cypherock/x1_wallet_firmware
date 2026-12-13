@@ -63,6 +63,7 @@
 
 #include "bip39.h"
 #include "blake2b.h"
+#include "cardano.h"
 #include "card_flow_reconstruct_wallet.h"
 #include "common_error.h"
 #include "constant_texts.h"
@@ -512,5 +513,52 @@ bool reconstruct_sia_seed(const uint8_t *wallet_id,
   memzero(bits, sizeof(bits));
   memzero(entropy, sizeof(entropy));
   entropy_bytes = 0;
+  return result;
+}
+
+bool reconstruct_cardano_icarus_secret(const uint8_t *wallet_id,
+                                       uint8_t *secret_out,
+                                       rejection_cb *reject_cb) {
+  if ((NULL == wallet_id) || (NULL == secret_out)) {
+    return false;
+  }
+
+  bool result = false;
+
+  clear_wallet_data();
+  mnemonic_clear();
+
+  const char *mnemonic =
+      reconstruct_wallet(wallet_id, PASSPHRASE_INPUT, reject_cb);
+
+  if (mnemonic == NULL || !mnemonic_check(mnemonic)) {
+    mnemonic_clear();
+    clear_wallet_data();
+    return result;
+  }
+
+  // Icarus takes the entropy without the checksum bits. Keeping the checksum
+  // byte of a 24 word mnemonic gives Trezor's "Icarus-Trezor" variant instead
+  // See
+  // https://github.com/cardano-foundation/CIPs/blob/master/CIP-0003/Icarus.md
+  uint8_t bits[33] = {0};
+  const int bit_count = mnemonic_to_bits(mnemonic, bits);
+  // 11 bits per word, 1 checksum bit per 32 entropy bits
+  const int entropy_bytes = (bit_count * 32 / 33) / 8;
+
+  if (16 <= entropy_bytes && entropy_bytes <= 32) {
+    const char *passphrase = wallet_credential_data.passphrase;
+    result = (1 == secret_from_entropy_cardano_icarus(
+                       (const uint8_t *)passphrase,
+                       strnlen(passphrase, sizeof(wallet_credential_data.passphrase)),
+                       bits,
+                       entropy_bytes,
+                       secret_out,
+                       NULL));
+  }
+
+  mnemonic_clear();
+  clear_wallet_data();
+  memzero(bits, sizeof(bits));
   return result;
 }
