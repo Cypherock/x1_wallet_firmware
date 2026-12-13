@@ -59,8 +59,9 @@ bool convert_bits_bech32(uint8_t *out_buf,
  * 5, then this function return false indicating invalid derivation path. The
  * function supports checking derivation paths for HD wallets Types of
  * derivations:
- * payment : m/1852'/1815'/0'/0/i
- * stake   : m/1852'/1815'/0'/2/0
+ * payment : m/1852'/1815'/a'/0/i
+ * stake   : m/1852'/1815'/a'/2/0
+ * where the account a' is between 0' and 99'
  *
  * but since the device only ever sends payment derivation path, we need to
  * verify that.
