@@ -18,6 +18,7 @@
 #include <stdint.h>
 
 #include "bip32.h"
+#include "cardano.h"
 #include "cardano/get_public_key.pb.h"
 #include "cardano_context.h"
 #include "cardano_priv.h"
@@ -124,5 +125,32 @@ bool get_payment_addr(const uint8_t stake_pub_key[CARDANO_PUBLIC_KEY_SIZE],
  * @return double Quantity in Ada
  */
 double ada_from_lovelace(uint64_t lovelace);
+
+/**
+ * @brief Checks that the host sent a derivation scheme the device knows
+ *
+ * @param[in] scheme The derivation scheme from the request
+ *
+ * @return bool  Indicates if the scheme is supported
+ */
+bool cardano_derivation_scheme_guard(cardano_derivation_scheme_t scheme)
+    __attribute__((warn_unused_result));
+
+/**
+ * @brief Reconstructs the wallet and makes the Cardano root secret with the
+ * requested derivation scheme (CIP-3)
+ * @details Ledger makes the secret from the BIP39 seed, Icarus from the
+ * mnemonic entropy. Errors and rejections are sent to the host.
+ *
+ * @param[in] wallet_id   The wallet to reconstruct
+ * @param[in] scheme      The derivation scheme
+ * @param[out] secret_out Buffer for the root secret
+ *
+ * @return bool  Indicates if the secret was generated
+ */
+bool cardano_reconstruct_secret(const uint8_t *wallet_id,
+                                cardano_derivation_scheme_t scheme,
+                                uint8_t secret_out[CARDANO_SECRET_LENGTH])
+    __attribute__((warn_unused_result));
 
 #endif    // CARDANO_HELPERS_H
