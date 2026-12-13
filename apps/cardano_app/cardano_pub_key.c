@@ -339,11 +339,6 @@ static bool fill_public_keys(
     const cardano_get_public_keys_derivation_path_t *current_payment =
         &path[index];
 
-    /* we need to compute this just once */
-    if (0 == index) {
-      stake_derv_from_payment(current_payment, &current_stake);
-    }
-
     /* fill payment derivation public key */
     if (!get_public_key(secret,
                         current_payment->path,
@@ -352,20 +347,22 @@ static bool fill_public_keys(
       return false;
     }
 
-    /* compute stake only for first derivation path */
-    if (0 == index) {
-      /* fill stake derivation public key */
-      if (!get_public_key(secret,
-                          current_stake.path,
-                          current_stake.path_count,
-                          out_stake_public_key_list[0])) {
-        return false;
-      }
-    } else {
-      /* we can simply copy for the rest of the stake address */
+    /* the stake key belongs to the account, reuse it while the account
+     * stays the same */
+    if (0 < index && path[index - 1].path[CARDANO_ACCOUNT_INDEX_POS] ==
+                         current_payment->path[CARDANO_ACCOUNT_INDEX_POS]) {
       memcpy(out_stake_public_key_list[index],
-             out_stake_public_key_list[0],
+             out_stake_public_key_list[index - 1],
              CARDANO_PUBLIC_KEY_SIZE);
+      continue;
+    }
+
+    stake_derv_from_payment(current_payment, &current_stake);
+    if (!get_public_key(secret,
+                        current_stake.path,
+                        current_stake.path_count,
+                        out_stake_public_key_list[index])) {
+      return false;
     }
   }
   return true;
