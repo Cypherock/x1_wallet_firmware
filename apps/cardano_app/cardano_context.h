@@ -22,11 +22,11 @@
 
 #define CARDANO_IMPLICIT_ACCOUNT_DEPTH 5
 
-#define CARDANO_PURPOSE_INDEX (0x80000000 + 1852)    // 1852'
-#define CARDANO_COIN_INDEX (0x80000000 + 1815)       // 1815'
-#define CARDANO_ACCOUNT_INDEX (0x80000000 + 0)       // 0'
-#define CARDANO_CHANGE_INDEX_PAYMENT 0               // 0
-#define CARDANO_CHANGE_INDEX_STAKE 2                 // 2
+#define CARDANO_PURPOSE_INDEX (0x80000000 + 1852)      // 1852'
+#define CARDANO_COIN_INDEX (0x80000000 + 1815)         // 1815'
+#define CARDANO_ACCOUNT_INDEX_MAX (0x80000000 + 99)    // 99'
+#define CARDANO_CHANGE_INDEX_PAYMENT 0                 // 0
+#define CARDANO_CHANGE_INDEX_STAKE 2                   // 2
 
 /*
  * These macros define the position of specific index in the derivation path

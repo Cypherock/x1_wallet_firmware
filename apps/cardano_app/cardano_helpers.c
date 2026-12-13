@@ -146,7 +146,7 @@ bool cardano_derivation_path_guard(const uint32_t *path, uint8_t levels) {
   uint32_t wallet = path[CARDANO_WALLET_INDEX_POS];
 
   status = (CARDANO_PURPOSE_INDEX == purpose && CARDANO_COIN_INDEX == coin &&
-            CARDANO_ACCOUNT_INDEX == account &&
+            is_hardened(account) && account <= CARDANO_ACCOUNT_INDEX_MAX &&
             CARDANO_CHANGE_INDEX_PAYMENT == change && is_non_hardened(wallet));
 
   return status;
