@@ -341,6 +341,25 @@ static bool handle_initiate_query(const constellation_query_t *query) {
   return true;
 }
 
+/**
+ * @brief Checks that the salt is a lowercase hex number with no leading zero,
+ * as the network writes it.
+ */
+static bool is_valid_salt(const char *salt, size_t max_size) {
+  size_t length = strnlen(salt, max_size);
+  if (0 == length || max_size == length || (1 < length && '0' == salt[0])) {
+    return false;
+  }
+  for (size_t i = 0; i < length; i++) {
+    bool hex = ('0' <= salt[i] && salt[i] <= '9') ||
+               ('a' <= salt[i] && salt[i] <= 'f');
+    if (!hex) {
+      return false;
+    }
+  }
+  return true;
+}
+
 static bool fetch_valid_input(constellation_query_t *query) {
   // both the query and the request inside it must be the expected ones
   if (!constellation_get_query(query, CONSTELLATION_QUERY_SIGN_TXN_TAG) ||
@@ -352,6 +371,16 @@ static bool fetch_valid_input(constellation_query_t *query) {
   const constellation_sign_txn_data_t *sign_txn_data =
       &query->sign_txn.txn_data;
   if (sign_txn_data->has_txn == false) {
+    constellation_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                             ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+
+  const constellation_transaction_t *txn = &sign_txn_data->txn;
+  // the salt is signed but not shown: a lowercase hex number as the network
+  // writes it, and the encoding must not be readable with another fee
+  if (!is_valid_salt(txn->salt, sizeof(txn->salt)) ||
+      !constellation_is_txn_encoding_unique(txn)) {
     constellation_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                              ERROR_DATA_FLOW_INVALID_DATA);
     return false;

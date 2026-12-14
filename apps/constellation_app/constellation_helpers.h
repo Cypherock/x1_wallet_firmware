@@ -63,6 +63,22 @@ bool constellation_derivation_path_guard(const uint32_t *path, uint8_t levels);
 bool generate_dag_address(char *address, const uint8_t *pubkey);
 
 /**
+ * @brief Checks that the encoded transaction can not be read as another
+ * transaction the network accepts with a different destination, amount or fee.
+ * @details The fields are joined as decimal length and value with no
+ * separator, and the length takes one or two digits, so the boundary between
+ * fields can move. Without this check a fee and salt shown on the device could
+ * encode to the same bytes as a much larger fee and another salt.
+ *
+ * @param[in] txn The transaction to check
+ *
+ * @return bool true if every reading the network accepts shows the same
+ * destination, amount and fee
+ */
+bool constellation_is_txn_encoding_unique(
+    const constellation_transaction_t *txn);
+
+/**
  * @brief Serializes a constellation_transaction_t.
  * @details Encodes the transaction as per dag4.js library and
  * serializes the encoded txn with kryo_serialize
