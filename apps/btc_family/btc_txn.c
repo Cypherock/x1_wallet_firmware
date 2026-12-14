@@ -851,6 +851,9 @@ void btc_sign_transaction(btc_query_t *query) {
       fetch_valid_input(query) && fetch_valid_output(query) &&
       get_user_verification() && sign_input(&signatures[0]) &&
       send_script_sig(query, &signatures[0])) {
+#ifndef BTC_ONLY_BUILD
+    exchange_app_complete_caq();
+#endif    // BTC_ONLY_BUILD
     delay_scr_init(ui_text_check_cysync, DELAY_TIME);
   }
 

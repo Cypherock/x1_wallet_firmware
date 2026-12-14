@@ -1047,6 +1047,7 @@ void solana_sign_transaction(solana_query_t *query) {
   if (solana_handle_initiate_query(query) &&
       solana_fetch_valid_transaction(query) && solana_get_user_verification() &&
       fetch_seed(query, seed) && send_signature(query, seed, &sig)) {
+    exchange_app_complete_caq();
     delay_scr_init(ui_text_check_cysync, DELAY_TIME);
   }
 

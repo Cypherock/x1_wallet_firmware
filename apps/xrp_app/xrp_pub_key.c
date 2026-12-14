@@ -472,6 +472,7 @@ void xrp_get_pub_keys(xrp_query_t *query) {
     return;
   }
 
+  exchange_app_complete_caq();
   delay_scr_init(ui_text_check_cysync_app, DELAY_TIME);
   return;
 }

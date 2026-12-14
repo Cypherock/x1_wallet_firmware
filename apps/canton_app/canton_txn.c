@@ -1075,6 +1075,7 @@ void canton_sign_transaction(canton_query_t *query) {
       fetch_and_encode_valid_unsigned_txn_data(query) &&
       get_user_verification() && sign_txn(&sig) &&
       send_signature(query, &sig)) {
+    exchange_app_complete_caq();
     delay_scr_init(ui_text_check_cysync, DELAY_TIME);
   }
 

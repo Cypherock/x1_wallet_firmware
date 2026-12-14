@@ -155,4 +155,5 @@ void exchange_get_signature(exchange_query_t *query) {
   result.get_signature.result.index = SESSION_KEY_INDEX;
 
   exchange_send_result(&result);
+  exchange_app_complete_caq();
 }

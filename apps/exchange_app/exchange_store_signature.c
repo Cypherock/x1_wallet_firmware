@@ -158,4 +158,5 @@ void exchange_store_signature(exchange_query_t *query) {
       EXCHANGE_STORE_SIGNATURE_RESPONSE_RESULT_TAG;
 
   exchange_send_result(&result);
+  exchange_app_complete_caq();
 }
