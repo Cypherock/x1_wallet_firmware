@@ -490,7 +490,11 @@ session_error_type_e session_aes_decrypt(uint8_t *InOut_data, uint16_t *len) {
     return SESSION_DECRYPTION_ERROR;
   }
 
-  if (aes_cbc_decrypt(payload, InOut_data, size, session.session_iv, &ctx) !=
+  // the IV gets mutated, so we make a copy not to touch the original
+  uint8_t initialization_vector[AES_BLOCK_SIZE] = {0};
+  memcpy(initialization_vector, session.session_iv, AES_BLOCK_SIZE);
+
+  if (aes_cbc_decrypt(payload, InOut_data, size, initialization_vector, &ctx) !=
       EXIT_SUCCESS) {
     LOG_ERROR("aes_cbc_decrypt error_code:%d\n", SESSION_DECRYPTION_ERROR);
     return SESSION_DECRYPTION_ERROR;
