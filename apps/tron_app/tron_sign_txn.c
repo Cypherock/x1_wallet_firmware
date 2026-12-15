@@ -95,6 +95,9 @@
  * PRIVATE MACROS AND DEFINES
  *****************************************************************************/
 
+/// Largest raw transaction accepted; a TRC20 transfer is about 300 bytes
+#define TRON_MAX_TXN_SIZE 512
+
 /*****************************************************************************
  * PRIVATE TYPEDEFS
  *****************************************************************************/
@@ -310,7 +313,9 @@ STATIC bool tron_fetch_valid_transaction(tron_query_t *query) {
   const common_chunk_payload_t *payload = &txn_data->chunk_payload;
   const common_chunk_payload_chunk_t *chunk = &txn_data->chunk_payload.chunk;
 
-  if (0 == total_size) {
+  // a transfer is about 300 bytes; the network charges bandwidth for every
+  // byte signed, so padding would burn fees the user does not see
+  if (0 == total_size || TRON_MAX_TXN_SIZE < total_size) {
     tron_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                     ERROR_DATA_FLOW_INVALID_DATA);
     return false;
