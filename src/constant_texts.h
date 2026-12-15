@@ -35,6 +35,7 @@
 #define UI_TEXT_SIGN_TOKEN_TXN_PROMPT "Sign %s \ntransaction on \n%s"
 #define UI_TEXT_BTC_RECEIVER "Receiver #%d"
 #define UI_TEXT_BTC_FEE "Transaction fee"
+#define UI_TEXT_ZCASH_SHIELDED_RECEIVER "Shielded receiver #%d"
 #define UI_TEXT_SIGN_PROMPT "Sign %s message on %s from %s"
 #define UI_TEXT_TXN_FEE "Transaction fee"
 #define UI_TEXT_SEND_TXN_FEE "%s %s"

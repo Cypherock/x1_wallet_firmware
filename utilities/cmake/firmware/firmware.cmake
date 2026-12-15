@@ -74,6 +74,7 @@ file(GLOB_RECURSE ICP_APP_SOURCES "apps/icp_app/*.*")
 file(GLOB_RECURSE STELLAR_APP_SOURCES "apps/stellar_app/*.*")
 file(GLOB_RECURSE CANTON_APP_SOURCES "apps/canton_app/*.*")
 file(GLOB_RECURSE SIA_APP_SOURCES "apps/sia_app/*.*")
+file(GLOB_RECURSE ZCASH_APP_SOURCES "apps/zcash_app/*.*")
 
 # Define sources from common/coin_support that are specific to non-BTC builds
 set(COMMON_NON_BTC_SOURCES "")
@@ -126,7 +127,8 @@ ELSE()
         ${CONSTELLATION_APP_SOURCE}
         ${STELLAR_APP_SOURCES}
         ${CANTON_APP_SOURCES}
-        ${SIA_APP_SOURCES})
+        ${SIA_APP_SOURCES}
+        ${ZCASH_APP_SOURCES})
 ENDIF(BTC_ONLY)
 
 IF(UNIT_TESTS_SWITCH)
@@ -343,6 +345,7 @@ ELSE()
         apps/stellar_app
         apps/sia_app
         apps/canton_app
+        apps/zcash_app
         
         # Common coin support sub-module includes for non-BTC builds
         common/coin_support/eth_sign_data  # Headers for eth_sign_data module 
@@ -364,6 +367,7 @@ ELSE()
         $<$<BOOL:UNIT_TESTS_SWITCH>:${PROJECT_SOURCE_DIR}/tests/apps/stellar_app>
         $<$<BOOL:UNIT_TESTS_SWITCH>:${PROJECT_SOURCE_DIR}/tests/apps/sia_app>
         $<$<BOOL:UNIT_TESTS_SWITCH>:${PROJECT_SOURCE_DIR}/tests/apps/sia_app>
+        $<$<BOOL:UNIT_TESTS_SWITCH>:${PROJECT_SOURCE_DIR}/tests/apps/zcash_app>
     )
 ENDIF(BTC_ONLY)
 
