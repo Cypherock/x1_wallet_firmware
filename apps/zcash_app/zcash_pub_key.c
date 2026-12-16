@@ -196,6 +196,8 @@ static size_t zcash_get_pub_key_address(const uint8_t *seed,
                                         uint32_t path_length,
                                         uint8_t *public_key,
                                         char *address) {
+  // P2PKH t-address: Zcash Protocol Spec v2026.9.1 [NU7], section 5.6.1.1
+  // "Transparent Addresses", p.120
   HDNode node = {0};
   char addr[ZCASH_ADDRESS_SIZE] = "";
   size_t address_length = 0;

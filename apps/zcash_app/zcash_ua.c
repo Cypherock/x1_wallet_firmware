@@ -64,7 +64,7 @@
 
 #include <string.h>
 
-#include "blake2b.h"
+#include "f4jumble.h"
 #include "segwit_addr.h"
 #include "zcash_context.h"
 
@@ -80,8 +80,6 @@
 #define ZCASH_UA_MAX_LENGTH 256
 #define ZCASH_UA_MIN_JUMBLED_SIZE 48
 #define ZCASH_UA_PADDING_SIZE 16
-#define ZCASH_F4JUMBLE_HASH_SIZE 64
-#define ZCASH_F4JUMBLE_PERSONAL_SIZE 16
 #define ZCASH_UA_TYPECODE_P2PKH 0x00
 #define ZCASH_UA_TYPECODE_P2SH 0x01
 #define ZCASH_UA_TYPECODE_SAPLING 0x02
@@ -96,24 +94,6 @@
 /*****************************************************************************
  * STATIC FUNCTION PROTOTYPES
  *****************************************************************************/
-
-/**
- * @brief F4Jumble G round: right ^= G_i(left), in 64-byte blocks.
- */
-static void g_round(uint8_t i,
-                    const uint8_t *left,
-                    size_t left_len,
-                    uint8_t *right,
-                    size_t right_len);
-
-/**
- * @brief F4Jumble H round: left ^= H_i(right), truncated to left_len.
- */
-static void h_round(uint8_t i,
-                    uint8_t *left,
-                    size_t left_len,
-                    const uint8_t *right,
-                    size_t right_len);
 
 /**
  * @brief Reads a compact size up to 0xFFFF, as used for typecodes and
@@ -136,52 +116,15 @@ static bool read_compact_size(const uint8_t *data,
  * STATIC FUNCTIONS
  *****************************************************************************/
 
-static void g_round(uint8_t i,
-                    const uint8_t *left,
-                    size_t left_len,
-                    uint8_t *right,
-                    size_t right_len) {
-  uint8_t personal[ZCASH_F4JUMBLE_PERSONAL_SIZE] = "UA_F4Jumble_G";
-  uint8_t mask[ZCASH_F4JUMBLE_HASH_SIZE] = {0};
-  blake2b_state ctx = {0};
-
-  personal[13] = i;
-  for (size_t j = 0; j * ZCASH_F4JUMBLE_HASH_SIZE < right_len; j++) {
-    personal[14] = j & 0xFF;
-    personal[15] = (j >> 8) & 0xFF;
-    blake2b_InitPersonal(&ctx, sizeof(mask), personal, sizeof(personal));
-    blake2b_Update(&ctx, left, left_len);
-    blake2b_Final(&ctx, mask, sizeof(mask));
-    for (size_t k = 0; k < ZCASH_F4JUMBLE_HASH_SIZE &&
-                       j * ZCASH_F4JUMBLE_HASH_SIZE + k < right_len;
-         k++) {
-      right[j * ZCASH_F4JUMBLE_HASH_SIZE + k] ^= mask[k];
-    }
-  }
-}
-
-static void h_round(uint8_t i,
-                    uint8_t *left,
-                    size_t left_len,
-                    const uint8_t *right,
-                    size_t right_len) {
-  uint8_t personal[ZCASH_F4JUMBLE_PERSONAL_SIZE] = "UA_F4Jumble_H";
-  uint8_t mask[ZCASH_F4JUMBLE_HASH_SIZE] = {0};
-  blake2b_state ctx = {0};
-
-  personal[13] = i;
-  blake2b_InitPersonal(&ctx, left_len, personal, sizeof(personal));
-  blake2b_Update(&ctx, right, right_len);
-  blake2b_Final(&ctx, mask, left_len);
-  for (size_t k = 0; k < left_len; k++) {
-    left[k] ^= mask[k];
-  }
-}
-
 static bool read_compact_size(const uint8_t *data,
                               size_t data_len,
                               size_t *offset,
                               uint32_t *value) {
+  // "The typecode and length fields are encoded as compactSize": ZIP 316
+  // section #requirements-for-both-unified-addresses-and-unified-viewing-keys.
+  // Only the minimal encoding is accepted, as for other compactSize fields:
+  // Zcash Protocol Spec v2026.9.1 [NU7], section 7.6 "Block Header Encoding and
+  // Consensus", p.144
   if (*offset >= data_len) {
     return false;
   }
@@ -205,6 +148,7 @@ static bool read_compact_size(const uint8_t *data,
  *****************************************************************************/
 
 bool zcash_ua_get_orchard_receiver(const char *ua, uint8_t *d, uint8_t *pk_d) {
+  // decoding of ZIP 316 section #encoding-of-unified-addresses (see header)
   char hrp[BECH32_MAX_HRP_LEN + 1] = "";
   uint8_t data[ZCASH_UA_MAX_LENGTH] = {0};
   uint8_t decoded[ZCASH_UA_MAX_LENGTH] = {0};
@@ -219,18 +163,10 @@ bool zcash_ua_get_orchard_receiver(const char *ua, uint8_t *d, uint8_t *pk_d) {
     return false;
   }
 
-  // F4Jumble inverse
-  size_t left_len = decoded_len / 2;
-  if (ZCASH_F4JUMBLE_HASH_SIZE < left_len) {
-    left_len = ZCASH_F4JUMBLE_HASH_SIZE;
+  // F4Jumble inverse, ZIP 316 section #jumbling
+  if (!f4jumble_inv(decoded, decoded_len)) {
+    return false;
   }
-  uint8_t *left = decoded;
-  uint8_t *right = decoded + left_len;
-  size_t right_len = decoded_len - left_len;
-  h_round(1, left, left_len, right, right_len);
-  g_round(1, left, left_len, right, right_len);
-  h_round(0, left, left_len, right, right_len);
-  g_round(0, left, left_len, right, right_len);
 
   // the last 16 bytes are the HRP padded with zeros
   uint8_t padding[ZCASH_UA_PADDING_SIZE] = {0};

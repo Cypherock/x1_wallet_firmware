@@ -109,6 +109,8 @@ bool zcash_generate_xpub(const uint32_t *path,
                          const uint8_t *seed,
                          const uint32_t version,
                          char *str) {
+  // the account xpub m/44'/133'/account' is the transparent account key of ZIP
+  // 316 section #encoding-of-unified-full-incoming-viewing-keys (see header)
   uint32_t fingerprint = 0x0;
   HDNode t_node = {0};
   bool status = true;
@@ -130,6 +132,9 @@ bool zcash_generate_xpub(const uint32_t *path,
 }
 
 bool zcash_derivation_path_guard(const uint32_t *path, uint32_t depth) {
+  // m/44'/coin_type'/account'/change/index: ZIP 32 section #key-path-levels
+  // and ZIP 316 section #encoding-of-unified-full-incoming-viewing-keys (see
+  // header)
   bool status = false;
   if (ZCASH_ACC_XPUB_DEPTH != depth && ZCASH_ACC_ADDR_DEPTH != depth) {
     return status;
@@ -170,6 +175,8 @@ void zcash_format_value(const uint64_t value_in_zat,
 }
 
 size_t zcash_get_address(const HDNode *node, char *address) {
+  // P2PKH t-address: Zcash Protocol Spec v2026.9.1 [NU7], section 5.6.1.1
+  // "Transparent Addresses", p.120
   // hdnode_get_address takes the full version, 2-byte prefix works as is
   hdnode_get_address(
       (HDNode *)node, ZCASH_P2PKH_ADDR_VER, address, ZCASH_ADDRESS_SIZE);

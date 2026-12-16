@@ -121,6 +121,8 @@ int zcash_get_script_pub_address(const uint8_t *script,
                                  size_t script_len,
                                  char *addr,
                                  int out_len) {
+  // t1 (P2PKH) and t3 (P2SH) prefixes: Zcash Protocol Spec v2026.9.1 [NU7],
+  // section 5.6.1.1 "Transparent Addresses", p.120
   btc_script_type_e type = zcash_get_script_type(script, script_len);
   int status = -3;
 

@@ -62,9 +62,9 @@
 
 #include <string.h>
 
+#include "mpz_pallas.h"
 #include "unity_fixture.h"
 #include "zcash_note.h"
-#include "zcash_pallas.h"
 #include "zcash_ua.h"
 
 /*****************************************************************************
@@ -263,11 +263,10 @@ TEST(zcash_note_test, zcash_note_diversify_hash) {
   mpz_curve_point point;
   mpz_curve_point_init(&point);
 
-  zcash_pallas_init();
-  zcash_pallas_hash_to_curve(
-      "z.cash:Orchard-gd", note_d, sizeof(note_d), &point);
-  zcash_pallas_point_to_bytes(&point, g_d);
-  zcash_pallas_clear();
+  pallas_init();
+  pallas_hash_to_curve("z.cash:Orchard-gd", note_d, sizeof(note_d), &point);
+  pallas_point_to_bytes(&point, g_d);
+  pallas_clear();
   mpz_curve_point_clear(&point);
 
   TEST_ASSERT_EQUAL_UINT8_ARRAY(note_g_d, g_d, sizeof(g_d));
@@ -347,54 +346,54 @@ TEST(zcash_note_test, zcash_note_point_from_bytes_invalid) {
   uint8_t bytes[32] = {0};
   mpz_curve_point point;
   mpz_curve_point_init(&point);
-  zcash_pallas_init();
+  pallas_init();
 
   // valid g_d decodes back to the same encoding
-  TEST_ASSERT_TRUE(zcash_pallas_point_from_bytes(note_g_d, &point));
-  zcash_pallas_point_to_bytes(&point, bytes);
+  TEST_ASSERT_TRUE(pallas_point_from_bytes(note_g_d, &point));
+  pallas_point_to_bytes(&point, bytes);
   TEST_ASSERT_EQUAL_UINT8_ARRAY(note_g_d, bytes, sizeof(bytes));
 
   // identity encoding
   memset(bytes, 0, sizeof(bytes));
-  TEST_ASSERT_FALSE(zcash_pallas_point_from_bytes(bytes, &point));
+  TEST_ASSERT_FALSE(pallas_point_from_bytes(bytes, &point));
   // x = 2 is not on the curve: 2^3 + 5 is not a square
   bytes[0] = 2;
-  TEST_ASSERT_FALSE(zcash_pallas_point_from_bytes(bytes, &point));
+  TEST_ASSERT_FALSE(pallas_point_from_bytes(bytes, &point));
   // x >= p is not canonical
   memset(bytes, 0xFF, sizeof(bytes));
   bytes[31] = 0x7F;
-  TEST_ASSERT_FALSE(zcash_pallas_point_from_bytes(bytes, &point));
+  TEST_ASSERT_FALSE(pallas_point_from_bytes(bytes, &point));
 
-  zcash_pallas_clear();
+  pallas_clear();
   mpz_curve_point_clear(&point);
 }
 
 TEST(zcash_note_test, zcash_note_incomplete_add_exceptional) {
   uint8_t negated[32] = {0};
   mpz_curve_point point;
-  zcash_pallas_jacobian_t p, q;
+  pallas_jacobian_t p, q;
   mpz_curve_point_init(&point);
-  zcash_pallas_init();
-  TEST_ASSERT_TRUE(zcash_pallas_point_from_bytes(note_g_d, &point));
-  zcash_pallas_point_to_jacobian(&point, &p);
+  pallas_init();
+  TEST_ASSERT_TRUE(pallas_point_from_bytes(note_g_d, &point));
+  pallas_point_to_jacobian(&point, &p);
 
   // P + P shares the x-coordinate
   q = p;
-  TEST_ASSERT_FALSE(zcash_pallas_incomplete_add(&p, &q));
+  TEST_ASSERT_FALSE(pallas_incomplete_add(&p, &q));
 
   // P + (-P): the flipped sign bit decodes to -P
   memcpy(negated, note_g_d, sizeof(negated));
   negated[31] ^= 0x80;
-  TEST_ASSERT_TRUE(zcash_pallas_point_from_bytes(negated, &point));
-  zcash_pallas_point_to_jacobian(&point, &q);
-  TEST_ASSERT_FALSE(zcash_pallas_incomplete_add(&p, &q));
+  TEST_ASSERT_TRUE(pallas_point_from_bytes(negated, &point));
+  pallas_point_to_jacobian(&point, &q);
+  TEST_ASSERT_FALSE(pallas_incomplete_add(&p, &q));
 
   // identity
   mpz_curve_point_set_infinity(&point);
-  zcash_pallas_point_to_jacobian(&point, &q);
-  TEST_ASSERT_FALSE(zcash_pallas_incomplete_add(&p, &q));
-  TEST_ASSERT_FALSE(zcash_pallas_incomplete_add(&q, &p));
+  pallas_point_to_jacobian(&point, &q);
+  TEST_ASSERT_FALSE(pallas_incomplete_add(&p, &q));
+  TEST_ASSERT_FALSE(pallas_incomplete_add(&q, &p));
 
-  zcash_pallas_clear();
+  pallas_clear();
   mpz_curve_point_clear(&point);
 }

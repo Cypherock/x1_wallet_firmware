@@ -785,6 +785,9 @@ static bool validate_change_address(const HDNode *acc_node) {
 }
 
 static bool sign_input(der_sig_t *signatures) {
+  // ECDSA on secp256k1 (section 4.1.7, p.30) of the ZIP 244 signature digest
+  // for SIGHASH_ALL, DER encoded per BIP-66 (section 7.12, p.155): Zcash
+  // Protocol Spec v2026.9.1 [NU7] (see prototype)
   uint8_t buffer[64] = {0};
   uint8_t signature[64] = {0};
   HDNode node = {0};

@@ -108,19 +108,6 @@
 static void zcash_blake2b_init(blake2b_state *ctx, const char *personal);
 
 /**
- * @brief Computes BLAKE2b-256 of the data with the given personalization
- *
- * @param personal 16-byte personalization string
- * @param data Reference to the data, can be NULL if length is 0
- * @param length Length of the data
- * @param digest Output buffer of 32 bytes
- */
-static void zcash_blake2b(const char *personal,
-                          const uint8_t *data,
-                          size_t length,
-                          uint8_t *digest);
-
-/**
  * @brief Serializes the 64-bit value in little-endian
  *
  * @param buffer Output buffer of 8 bytes
@@ -156,17 +143,9 @@ static bool read_bundle(byte_stream_t *stream,
  *****************************************************************************/
 
 static void zcash_blake2b_init(blake2b_state *ctx, const char *personal) {
+  // "All digests are personalized BLAKE2b-256 hashes": ZIP 244 section
+  // #digests
   blake2b_InitPersonal(ctx, ZCASH_DIGEST_SIZE, personal, ZCASH_PERSONAL_SIZE);
-}
-
-static void zcash_blake2b(const char *personal,
-                          const uint8_t *data,
-                          size_t length,
-                          uint8_t *digest) {
-  blake2b_state ctx = {0};
-  zcash_blake2b_init(&ctx, personal);
-  blake2b_Update(&ctx, data, length);
-  blake2b_Final(&ctx, digest, ZCASH_DIGEST_SIZE);
 }
 
 static void write_le_64(uint8_t *buffer, uint64_t value) {
@@ -178,6 +157,8 @@ static bool read_bundle(byte_stream_t *stream,
                         uint8_t *buffer,
                         uint32_t length,
                         uint32_t *consumed) {
+  // fields are read in the Ironwood bundle order of ZIP 229 section
+  // #transactionformat
   if (BYTE_STREAM_SUCCESS != read_byte_stream(stream, buffer, length)) {
     return false;
   }
@@ -190,11 +171,14 @@ static bool read_bundle(byte_stream_t *stream,
  *****************************************************************************/
 
 void zcash_init_digest_cache(zcash_txn_context_t *context) {
+  // ZIP 244 txid nodes T.1 and T.2a to T.2c, reused for the signature digest
+  // as S.1, S.2b, S.2e and S.2f, plus S.2c and S.2d (see header)
   uint8_t buffer[20] = {0};
   blake2b_state ctx = {0};
   zcash_digest_cache_t *cache = &context->digest_cache;
   const zcash_sign_txn_metadata_t *meta = &context->metadata;
 
+  // T.1 header_digest (T.1a to T.1e)
   // header || version group id || branch id || lock time || expiry height
   if (ZCASH_TXN_V6 == meta->version) {
     write_le(buffer, ZCASH_TXN_V6_HEADER);
@@ -206,8 +190,14 @@ void zcash_init_digest_cache(zcash_txn_context_t *context) {
   write_le(buffer + 8, meta->consensus_branch_id);
   write_le(buffer + 12, meta->lock_time);
   write_le(buffer + 16, meta->expiry_height);
-  zcash_blake2b("ZTxIdHeadersHash", buffer, 20, cache->header);
+  blake2b_Personal(buffer,
+                   20,
+                   "ZTxIdHeadersHash",
+                   ZCASH_PERSONAL_SIZE,
+                   cache->header,
+                   ZCASH_DIGEST_SIZE);
 
+  // T.2a prevouts_digest (S.2b prevouts_sig_digest)
   zcash_blake2b_init(&ctx, "ZTxIdPrevoutHash");
   for (uint32_t idx = 0; idx < meta->input_count; idx++) {
     blake2b_Update(&ctx, context->inputs[idx].prev_txn_hash, 32);
@@ -216,6 +206,7 @@ void zcash_init_digest_cache(zcash_txn_context_t *context) {
   }
   blake2b_Final(&ctx, cache->prevouts, ZCASH_DIGEST_SIZE);
 
+  // T.2b sequence_digest (S.2e sequence_sig_digest)
   zcash_blake2b_init(&ctx, "ZTxIdSequencHash");
   for (uint32_t idx = 0; idx < meta->input_count; idx++) {
     write_le(buffer, context->inputs[idx].sequence);
@@ -223,6 +214,7 @@ void zcash_init_digest_cache(zcash_txn_context_t *context) {
   }
   blake2b_Final(&ctx, cache->sequence, ZCASH_DIGEST_SIZE);
 
+  // T.2c outputs_digest (S.2f outputs_sig_digest)
   zcash_blake2b_init(&ctx, "ZTxIdOutputsHash");
   for (uint32_t idx = 0; idx < meta->output_count; idx++) {
     const zcash_sign_txn_output_t *output = &context->outputs[idx];
@@ -235,6 +227,7 @@ void zcash_init_digest_cache(zcash_txn_context_t *context) {
   }
   blake2b_Final(&ctx, cache->outputs, ZCASH_DIGEST_SIZE);
 
+  // S.2c amounts_sig_digest
   zcash_blake2b_init(&ctx, "ZTxTrAmountsHash");
   for (uint32_t idx = 0; idx < meta->input_count; idx++) {
     write_le_64(buffer, context->inputs[idx].value);
@@ -242,6 +235,7 @@ void zcash_init_digest_cache(zcash_txn_context_t *context) {
   }
   blake2b_Final(&ctx, cache->amounts, ZCASH_DIGEST_SIZE);
 
+  // S.2d scriptpubkeys_sig_digest
   zcash_blake2b_init(&ctx, "ZTxTrScriptsHash");
   for (uint32_t idx = 0; idx < meta->input_count; idx++) {
     const zcash_txn_input_t *input = &context->inputs[idx];
@@ -262,6 +256,9 @@ bool zcash_digest_ironwood_bundle(byte_stream_t *stream,
                                   zcash_ironwood_action_t *actions,
                                   uint8_t *digest,
                                   int64_t *value_balance) {
+  // ironwood_digest_v6 has the structure of orchard_digest_v6 (ZIP 244 T.4
+  // without the anchor) with Ironwood personalizations: ZIP 229 sections
+  // #ironwoodcomponentdigest and #anchorcommitmentversion6 (see header)
   uint8_t buffer[ZCASH_ACTION_FIELDS_SIZE] = {0};
   uint8_t action_digest[ZCASH_DIGEST_SIZE] = {0};
   uint32_t consumed = 0;
@@ -289,6 +286,7 @@ bool zcash_digest_ironwood_bundle(byte_stream_t *stream,
   }
 
   zcash_blake2b_init(&bundle_ctx, "ZTxIdIronwd_H_v6");
+  // T.4a actions compact, T.4b actions memos, T.4c actions noncompact
   zcash_blake2b_init(&compact_ctx, "ZTxIdIrnActCH_v6");
   zcash_blake2b_init(&memos_ctx, "ZTxIdIrnActMH_v6");
   zcash_blake2b_init(&noncompact_ctx, "ZTxIdIrnActNH_v6");
@@ -311,6 +309,7 @@ bool zcash_digest_ironwood_bundle(byte_stream_t *stream,
       memcpy(capture->cmx, buffer + 96, ZCASH_ACTION_FIELD_SIZE);
       memcpy(capture->epk, buffer + 128, ZCASH_ACTION_FIELD_SIZE);
     }
+    // T.4a nullifier, cmx and ephemeralKey; T.4c cv and rk
     blake2b_Update(&compact_ctx, buffer + 32, 32);
     blake2b_Update(&compact_ctx, buffer + 96, 64);
     blake2b_Update(&noncompact_ctx, buffer, 32);
@@ -320,6 +319,7 @@ bool zcash_digest_ironwood_bundle(byte_stream_t *stream,
     if (!read_bundle(stream, buffer, ZCASH_ENC_COMPACT_SIZE, &consumed)) {
       return false;
     }
+    // T.4a encCiphertext[..52], then T.4b encCiphertext[52..564]
     blake2b_Update(&compact_ctx, buffer, ZCASH_ENC_COMPACT_SIZE);
     if (NULL != capture) {
       memcpy(capture->enc_ciphertext, buffer, ZCASH_ENC_COMPACT_SIZE);
@@ -344,6 +344,7 @@ bool zcash_digest_ironwood_bundle(byte_stream_t *stream,
                      &consumed)) {
       return false;
     }
+    // T.4c encCiphertext[564..] and outCiphertext
     blake2b_Update(&noncompact_ctx,
                    buffer,
                    ZCASH_ENC_TAIL_SIZE + ZCASH_OUT_CIPHERTEXT_SIZE);
@@ -362,6 +363,7 @@ bool zcash_digest_ironwood_bundle(byte_stream_t *stream,
   blake2b_Final(&noncompact_ctx, action_digest, ZCASH_DIGEST_SIZE);
   blake2b_Update(&bundle_ctx, action_digest, ZCASH_DIGEST_SIZE);
 
+  // T.4d flags and T.4e valueBalance
   // flags and value balance; the anchor is not part of the v6 txid digest
   if (!read_bundle(stream, buffer, 1 + 8, &consumed)) {
     return false;
@@ -396,6 +398,8 @@ bool zcash_digest_ironwood_bundle(byte_stream_t *stream,
 bool zcash_digest_input(const zcash_txn_context_t *context,
                         const uint32_t index,
                         uint8_t *digest) {
+  // ZIP 244 signature digest S.1 to S.4 for SIGHASH_ALL, with the Ironwood
+  // digest added for v6 by ZIP 229 (see header)
   // prevout(36) value(8) script size(1) script(<=67) sequence(4)
   uint8_t buffer[116] = {0};
   uint8_t txin_digest[ZCASH_DIGEST_SIZE] = {0};
@@ -410,6 +414,7 @@ bool zcash_digest_input(const zcash_txn_context_t *context,
     return false;
   }
 
+  // S.2g txin_sig_digest (S.2g.i to S.2g.iv)
   // prevout || value || script (compact size + script) || sequence
   uint8_t script_size = input->script_pub_key.size;
   memcpy(buffer, input->prev_txn_hash, 32);
@@ -418,8 +423,14 @@ bool zcash_digest_input(const zcash_txn_context_t *context,
   buffer[44] = script_size;
   memcpy(buffer + 45, input->script_pub_key.bytes, script_size);
   write_le(buffer + 45 + script_size, input->sequence);
-  zcash_blake2b("Zcash___TxInHash", buffer, 49 + script_size, txin_digest);
+  blake2b_Personal(buffer,
+                   49 + script_size,
+                   "Zcash___TxInHash",
+                   ZCASH_PERSONAL_SIZE,
+                   txin_digest,
+                   ZCASH_DIGEST_SIZE);
 
+  // S.2 transparent_sig_digest, S.2a hash_type first
   buffer[0] = ZCASH_SIGHASH_ALL;
   zcash_blake2b_init(&ctx, "ZTxIdTranspaHash");
   blake2b_Update(&ctx, buffer, 1);
@@ -431,22 +442,41 @@ bool zcash_digest_input(const zcash_txn_context_t *context,
   blake2b_Update(&ctx, txin_digest, ZCASH_DIGEST_SIZE);
   blake2b_Final(&ctx, transparent_digest, ZCASH_DIGEST_SIZE);
 
+  // signature digest root: "ZcashTxHash_" || CONSENSUS_BRANCH_ID
   // personalization ends with the consensus branch id, little-endian
   write_le((uint8_t *)personal + 12, context->metadata.consensus_branch_id);
   zcash_blake2b_init(&ctx, personal);
   blake2b_Update(&ctx, cache->header, ZCASH_DIGEST_SIZE);
   blake2b_Update(&ctx, transparent_digest, ZCASH_DIGEST_SIZE);
+  // S.3 sapling_digest of an empty bundle
   // empty Sapling bundle
-  zcash_blake2b("ZTxIdSaplingHash", NULL, 0, empty_digest);
+  blake2b_Personal(NULL,
+                   0,
+                   "ZTxIdSaplingHash",
+                   ZCASH_PERSONAL_SIZE,
+                   empty_digest,
+                   ZCASH_DIGEST_SIZE);
   blake2b_Update(&ctx, empty_digest, ZCASH_DIGEST_SIZE);
   if (ZCASH_TXN_V6 == context->metadata.version) {
+    // S.4 orchard_digest_v6, then ironwood_digest_v6 (ZIP 229)
     // empty Orchard bundle, then the Ironwood bundle (to_hash_v6)
-    zcash_blake2b("ZTxIdOrchardH_v6", NULL, 0, empty_digest);
+    blake2b_Personal(NULL,
+                     0,
+                     "ZTxIdOrchardH_v6",
+                     ZCASH_PERSONAL_SIZE,
+                     empty_digest,
+                     ZCASH_DIGEST_SIZE);
     blake2b_Update(&ctx, empty_digest, ZCASH_DIGEST_SIZE);
     blake2b_Update(&ctx, cache->ironwood, ZCASH_DIGEST_SIZE);
   } else {
+    // S.4 orchard_digest
     // empty Orchard bundle
-    zcash_blake2b("ZTxIdOrchardHash", NULL, 0, empty_digest);
+    blake2b_Personal(NULL,
+                     0,
+                     "ZTxIdOrchardHash",
+                     ZCASH_PERSONAL_SIZE,
+                     empty_digest,
+                     ZCASH_DIGEST_SIZE);
     blake2b_Update(&ctx, empty_digest, ZCASH_DIGEST_SIZE);
   }
   blake2b_Final(&ctx, digest, ZCASH_DIGEST_SIZE);

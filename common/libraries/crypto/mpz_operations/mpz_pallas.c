@@ -1,7 +1,7 @@
 /**
- * @file    zcash_pallas.c
+ * @file    mpz_pallas.c
  * @author  Cypherock X1 Team
- * @brief   Pallas curve arithmetic and hash-to-curve for Zcash Orchard notes
+ * @brief   Pallas curve arithmetic and hash-to-curve (Zcash Orchard)
  * @copyright Copyright (c) 2026 HODL TECH PTE LTD
  * <br/> You may obtain a copy of license at <a href="https://mitcc.org/"
  *target=_blank>https://mitcc.org/</a>
@@ -60,13 +60,13 @@
  * INCLUDES
  *****************************************************************************/
 
-#include "zcash_pallas.h"
+#include "mpz_pallas.h"
 
 #include <string.h>
 
 #include "blake2b.h"
 #include "memzero.h"
-#include "zcash_pallas_constants.h"
+#include "mpz_pallas_constants.h"
 
 /*****************************************************************************
  * EXTERN VARIABLES
@@ -77,15 +77,17 @@
  *****************************************************************************/
 
 #define SIZE_HEX 16
-#define LIMBS ZCASH_PALLAS_LIMBS
-#define ZCASH_PALLAS_ISOGENY_COUNT 13
+#define LIMBS PALLAS_LIMBS
+#define PALLAS_ISOGENY_COUNT 13
 // p - 1 = 2^32 * t with t odd
-#define ZCASH_PALLAS_TWO_ADICITY 32
+#define PALLAS_TWO_ADICITY 32
 // expand_message_xmd output length: two 64-byte field element inputs
-#define ZCASH_HASH_TO_FIELD_CHUNK 64
-#define ZCASH_HASH_TO_FIELD_BLOCK 128
-#define ZCASH_HASH_TO_CURVE_ID "pallas"
-#define ZCASH_HASH_TO_CURVE_SUITE "_XMD:BLAKE2b_SSWU_RO_"
+#define PALLAS_HASH_TO_FIELD_CHUNK 64
+#define PALLAS_HASH_TO_FIELD_BLOCK 128
+// DST = D || "-" || curveName || "_XMD:BLAKE2b_SSWU_RO_": Zcash Protocol
+// Spec v2026.9.1 [NU7], section 5.4.9.8, p.117
+#define PALLAS_HASH_TO_CURVE_ID "pallas"
+#define PALLAS_HASH_TO_CURVE_SUITE "_XMD:BLAKE2b_SSWU_RO_"
 
 /*****************************************************************************
  * PRIVATE TYPEDEFS
@@ -111,9 +113,9 @@ typedef struct {
   fe_t c6;       // ROOT_OF_UNITY^t, as RFC 9380 sqrt_ratio with Z = ROOT
   fe_t c7;       // ROOT_OF_UNITY^((t + 1) / 2)
   // ROOT_OF_UNITY^(2^k), the Tonelli-Shanks factors without repeated squaring
-  fe_t root_pow[ZCASH_PALLAS_TWO_ADICITY + 1];
-  fe_t iso[ZCASH_PALLAS_ISOGENY_COUNT];
-} zcash_pallas_constants_t;
+  fe_t root_pow[PALLAS_TWO_ADICITY + 1];
+  fe_t iso[PALLAS_ISOGENY_COUNT];
+} pallas_constants_t;
 
 /*****************************************************************************
  * STATIC FUNCTION PROTOTYPES
@@ -185,15 +187,15 @@ static bool fe_sqrt_ratio(fe_t out, const fe_t num, const fe_t div);
 /**
  * @brief Jacobian doubling p = 2p on y^2 = x^3 + a x + b.
  */
-static void jacobian_double(const fe_t a, zcash_pallas_jacobian_t *p);
+static void jacobian_double(const fe_t a, pallas_jacobian_t *p);
 
 /**
  * @brief Jacobian addition q = p + q, including the identity, doubling and
  * inverse cases (add-2007-bl, dbl-2007-bl).
  */
 static void jacobian_add(const fe_t a,
-                         const zcash_pallas_jacobian_t *p,
-                         zcash_pallas_jacobian_t *q);
+                         const pallas_jacobian_t *p,
+                         pallas_jacobian_t *q);
 
 /**
  * @brief pasta_curves hash_to_field: two uniform base field elements.
@@ -209,20 +211,19 @@ static void hash_to_field(const char *domain,
  * output as pasta_curves map_to_curve_simple_swu.
  */
 static void map_to_curve_simple_swu(const mpz_t u_int,
-                                    zcash_pallas_jacobian_t *point);
+                                    pallas_jacobian_t *point);
 
 /**
  * @brief Maps an iso-Pallas point onto Pallas with the 3-isogeny, in Jacobian
  * coordinates as pasta_curves iso_map.
  */
-static void iso_map(const zcash_pallas_jacobian_t *in,
-                    zcash_pallas_jacobian_t *out);
+static void iso_map(const pallas_jacobian_t *in, pallas_jacobian_t *out);
 
 /*****************************************************************************
  * STATIC VARIABLES
  *****************************************************************************/
 
-static zcash_pallas_constants_t constants;
+static pallas_constants_t constants;
 
 /*****************************************************************************
  * GLOBAL VARIABLES
@@ -314,10 +315,12 @@ static void fe_invert(fe_t out, const fe_t a) {
 }
 
 static bool fe_sqrt_ratio(fe_t out, const fe_t num, const fe_t div) {
-  // v^(2^32 - 1) by doubling the run of ones: v^(2^k - 1) -> v^(2^2k - 1)
+  // sqrt_ratio: Zcash Protocol Spec v2026.9.1 [NU7], section 5.4.9.8 "Group
+  // Hash into Pallas and Vesta", p.116 v^(2^32 - 1) by doubling the run of
+  // ones: v^(2^k - 1) -> v^(2^2k - 1)
   fe_t v_pow = {0}, t = {0}, x = {0}, r = {0}, b = {0};
   fe_copy(v_pow, div);
-  for (uint32_t k = 1; k < ZCASH_PALLAS_TWO_ADICITY; k <<= 1) {
+  for (uint32_t k = 1; k < PALLAS_TWO_ADICITY; k <<= 1) {
     fe_copy(t, v_pow);
     for (uint32_t j = 0; j < k; j++) {
       fe_mul(t, t, t);
@@ -336,7 +339,7 @@ static bool fe_sqrt_ratio(fe_t out, const fe_t num, const fe_t div) {
   fe_mul(r, r, x);
 
   bool is_square = true;
-  uint32_t m = ZCASH_PALLAS_TWO_ADICITY;
+  uint32_t m = PALLAS_TWO_ADICITY;
   while (!fe_equal(r, constants.one) && !fe_equal(r, constants.zero)) {
     // least i with r^(2^i) == 1
     uint32_t i = 0;
@@ -357,8 +360,8 @@ static bool fe_sqrt_ratio(fe_t out, const fe_t num, const fe_t div) {
       continue;
     }
     // with c = ROOT^(2^(32 - m)): b = c^(2^(m - i - 1)) = ROOT^(2^(31 - i))
-    fe_mul(x, x, constants.root_pow[ZCASH_PALLAS_TWO_ADICITY - 1 - i]);
-    fe_mul(r, r, constants.root_pow[ZCASH_PALLAS_TWO_ADICITY - i]);
+    fe_mul(x, x, constants.root_pow[PALLAS_TWO_ADICITY - 1 - i]);
+    fe_mul(r, r, constants.root_pow[PALLAS_TWO_ADICITY - i]);
     m = i;
   }
   if (fe_equal(r, constants.zero)) {
@@ -368,7 +371,7 @@ static bool fe_sqrt_ratio(fe_t out, const fe_t num, const fe_t div) {
   return is_square;
 }
 
-static void jacobian_double(const fe_t a, zcash_pallas_jacobian_t *p) {
+static void jacobian_double(const fe_t a, pallas_jacobian_t *p) {
   fe_t xx = {0}, yy = {0}, yyyy = {0}, zz = {0}, s = {0}, m = {0}, t = {0};
   fe_mul(xx, p->x, p->x);
   fe_mul(yy, p->y, p->y);
@@ -405,8 +408,8 @@ static void jacobian_double(const fe_t a, zcash_pallas_jacobian_t *p) {
 }
 
 static void jacobian_add(const fe_t a,
-                         const zcash_pallas_jacobian_t *p,
-                         zcash_pallas_jacobian_t *q) {
+                         const pallas_jacobian_t *p,
+                         pallas_jacobian_t *q) {
   if (fe_equal(p->z, constants.zero)) {
     return;
   }
@@ -464,54 +467,56 @@ static void hash_to_field(const char *domain,
                           size_t msg_len,
                           mpz_t u0,
                           mpz_t u1) {
-  const uint8_t zero_block[ZCASH_HASH_TO_FIELD_BLOCK] = {0};
-  const uint8_t length_tag[3] = {0, ZCASH_HASH_TO_FIELD_CHUNK * 2, 0};
+  // hash_to_field^XMD:BLAKE2b: Zcash Protocol Spec v2026.9.1 [NU7],
+  // section 5.4.9.8, p.115
+  const uint8_t zero_block[PALLAS_HASH_TO_FIELD_BLOCK] = {0};
+  const uint8_t length_tag[3] = {0, PALLAS_HASH_TO_FIELD_CHUNK * 2, 0};
   uint8_t dst_len =
-      (uint8_t)(strlen(domain) + 1 + strlen(ZCASH_HASH_TO_CURVE_ID) +
-                strlen(ZCASH_HASH_TO_CURVE_SUITE));
-  uint8_t b_0[ZCASH_HASH_TO_FIELD_CHUNK] = {0};
-  uint8_t b_1[ZCASH_HASH_TO_FIELD_CHUNK] = {0};
-  uint8_t b_2[ZCASH_HASH_TO_FIELD_CHUNK] = {0};
+      (uint8_t)(strlen(domain) + 1 + strlen(PALLAS_HASH_TO_CURVE_ID) +
+                strlen(PALLAS_HASH_TO_CURVE_SUITE));
+  uint8_t b_0[PALLAS_HASH_TO_FIELD_CHUNK] = {0};
+  uint8_t b_1[PALLAS_HASH_TO_FIELD_CHUNK] = {0};
+  uint8_t b_2[PALLAS_HASH_TO_FIELD_CHUNK] = {0};
   blake2b_state ctx = {0};
 
   // the domain separation tag: domain || "-" || curve id || suite || length
-#define ZCASH_HASH_DST(ctx)                                                    \
+#define PALLAS_HASH_DST(ctx)                                                   \
   do {                                                                         \
     blake2b_Update(&(ctx), (const uint8_t *)domain, strlen(domain));           \
     blake2b_Update(&(ctx), (const uint8_t *)"-", 1);                           \
     blake2b_Update(&(ctx),                                                     \
-                   (const uint8_t *)ZCASH_HASH_TO_CURVE_ID,                    \
-                   strlen(ZCASH_HASH_TO_CURVE_ID));                            \
+                   (const uint8_t *)PALLAS_HASH_TO_CURVE_ID,                   \
+                   strlen(PALLAS_HASH_TO_CURVE_ID));                           \
     blake2b_Update(&(ctx),                                                     \
-                   (const uint8_t *)ZCASH_HASH_TO_CURVE_SUITE,                 \
-                   strlen(ZCASH_HASH_TO_CURVE_SUITE));                         \
+                   (const uint8_t *)PALLAS_HASH_TO_CURVE_SUITE,                \
+                   strlen(PALLAS_HASH_TO_CURVE_SUITE));                        \
     blake2b_Update(&(ctx), &dst_len, 1);                                       \
   } while (0)
 
-  blake2b_Init(&ctx, ZCASH_HASH_TO_FIELD_CHUNK);
+  blake2b_Init(&ctx, PALLAS_HASH_TO_FIELD_CHUNK);
   blake2b_Update(&ctx, zero_block, sizeof(zero_block));
   blake2b_Update(&ctx, msg, msg_len);
   blake2b_Update(&ctx, length_tag, sizeof(length_tag));
-  ZCASH_HASH_DST(ctx);
+  PALLAS_HASH_DST(ctx);
   blake2b_Final(&ctx, b_0, sizeof(b_0));
 
   const uint8_t one = 1;
-  blake2b_Init(&ctx, ZCASH_HASH_TO_FIELD_CHUNK);
+  blake2b_Init(&ctx, PALLAS_HASH_TO_FIELD_CHUNK);
   blake2b_Update(&ctx, b_0, sizeof(b_0));
   blake2b_Update(&ctx, &one, 1);
-  ZCASH_HASH_DST(ctx);
+  PALLAS_HASH_DST(ctx);
   blake2b_Final(&ctx, b_1, sizeof(b_1));
 
   const uint8_t two = 2;
   for (size_t i = 0; i < sizeof(b_0); i++) {
     b_0[i] ^= b_1[i];
   }
-  blake2b_Init(&ctx, ZCASH_HASH_TO_FIELD_CHUNK);
+  blake2b_Init(&ctx, PALLAS_HASH_TO_FIELD_CHUNK);
   blake2b_Update(&ctx, b_0, sizeof(b_0));
   blake2b_Update(&ctx, &two, 1);
-  ZCASH_HASH_DST(ctx);
+  PALLAS_HASH_DST(ctx);
   blake2b_Final(&ctx, b_2, sizeof(b_2));
-#undef ZCASH_HASH_DST
+#undef PALLAS_HASH_DST
 
   // the hash outputs are read as big-endian integers
   mpz_import(u0, sizeof(b_1), 1, 1, 1, 0, b_1);
@@ -521,7 +526,9 @@ static void hash_to_field(const char *domain,
 }
 
 static void map_to_curve_simple_swu(const mpz_t u_int,
-                                    zcash_pallas_jacobian_t *point) {
+                                    pallas_jacobian_t *point) {
+  // map_to_curve_simple_swu^iso-P: Zcash Protocol Spec v2026.9.1 [NU7],
+  // section 5.4.9.8, p.116
   fe_t u = {0}, z_u2 = {0}, ta = {0}, num_x1 = {0}, div = {0}, div3 = {0};
   fe_t num_gx1 = {0}, tmp = {0}, y = {0};
   fe_from_mpz(u, u_int);
@@ -570,8 +577,8 @@ static void map_to_curve_simple_swu(const mpz_t u_int,
   fe_copy(point->z, div);
 }
 
-static void iso_map(const zcash_pallas_jacobian_t *in,
-                    zcash_pallas_jacobian_t *out) {
+static void iso_map(const pallas_jacobian_t *in, pallas_jacobian_t *out) {
+  // iso_map^P: Zcash Protocol Spec v2026.9.1 [NU7], section 5.4.9.8, p.115
   const fe_t *k = constants.iso;
   fe_t z2 = {0}, z3 = {0}, z4 = {0}, z6 = {0}, t = {0};
   fe_t num_x = {0}, div_x = {0}, num_y = {0}, div_y = {0}, zo = {0};
@@ -637,22 +644,20 @@ static void iso_map(const zcash_pallas_jacobian_t *in,
  * GLOBAL FUNCTIONS
  *****************************************************************************/
 
-void zcash_pallas_init(void) {
+void pallas_init(void) {
   // Checked equal to Zcash Protocol Spec v2026.9.1 [NU7]: q_P, r_P = q_V
   // (section 5.4.9.6, p.112); a_iso-P, b_iso-P = 1265, the 13 constants C_P
   // (section 5.4.9.8, p.114) and Z_iso = -13 (p.116).
-  const char *iso_constants[ZCASH_PALLAS_ISOGENY_COUNT] = {
-      ZCASH_PALLAS_ISOGENY_CONSTANTS};
+  const char *iso_constants[PALLAS_ISOGENY_COUNT] = {PALLAS_ISOGENY_CONSTANTS};
   mpz_t value;
   mpz_init(value);
 
-  mpz_init_set_str(constants.p, ZCASH_PALLAS_P_MINUS_1, SIZE_HEX);
+  mpz_init_set_str(constants.p, PALLAS_P_MINUS_1, SIZE_HEX);
   mpz_add_ui(constants.p, constants.p, 1);
-  mpz_init_set_str(constants.q, ZCASH_PALLAS_Q_MINUS_1, SIZE_HEX);
+  mpz_init_set_str(constants.q, PALLAS_Q_MINUS_1, SIZE_HEX);
   mpz_add_ui(constants.q, constants.q, 1);
-  mpz_init_set_str(constants.t_half, ZCASH_PALLAS_P_MINUS_1, SIZE_HEX);
-  mpz_tdiv_q_2exp(
-      constants.t_half, constants.t_half, ZCASH_PALLAS_TWO_ADICITY + 1);
+  mpz_init_set_str(constants.t_half, PALLAS_P_MINUS_1, SIZE_HEX);
+  mpz_tdiv_q_2exp(constants.t_half, constants.t_half, PALLAS_TWO_ADICITY + 1);
 
   // Montgomery parameters: R = 2^256, prime_inv by Newton iteration
   memzero(constants.prime, sizeof(constants.prime));
@@ -664,7 +669,7 @@ void zcash_pallas_init(void) {
   }
   constants.prime_inv = -inv;
   mpz_set_ui(value, 1);
-  mpz_mul_2exp(value, value, 2 * 8 * ZCASH_PALLAS_ENCODING_SIZE);
+  mpz_mul_2exp(value, value, 2 * 8 * PALLAS_ENCODING_SIZE);
   mpz_mod(value, value, constants.p);
   memzero(constants.r2, sizeof(constants.r2));
   mpn_copyi(constants.r2, mpz_limbs_read(value), mpz_size(value));
@@ -674,22 +679,22 @@ void zcash_pallas_init(void) {
   fe_from_mpz(constants.one, value);
   mpz_set_ui(value, 5);
   fe_from_mpz(constants.pallas_b, value);
-#define ZCASH_FE_FROM_HEX(fe, hex)                                             \
+#define PALLAS_FE_FROM_HEX(fe, hex)                                            \
   do {                                                                         \
     mpz_set_str(value, (hex), SIZE_HEX);                                       \
     fe_from_mpz((fe), value);                                                  \
   } while (0)
-  ZCASH_FE_FROM_HEX(constants.iso_a, ZCASH_ISO_PALLAS_A);
-  ZCASH_FE_FROM_HEX(constants.iso_b, ZCASH_ISO_PALLAS_B);
-  ZCASH_FE_FROM_HEX(constants.z, ZCASH_PALLAS_SSWU_Z);
-  ZCASH_FE_FROM_HEX(constants.theta, ZCASH_PALLAS_SSWU_THETA);
-  ZCASH_FE_FROM_HEX(constants.root_pow[0], ZCASH_PALLAS_ROOT_OF_UNITY);
-  for (int i = 0; i < ZCASH_PALLAS_ISOGENY_COUNT; i++) {
-    ZCASH_FE_FROM_HEX(constants.iso[i], iso_constants[i]);
+  PALLAS_FE_FROM_HEX(constants.iso_a, PALLAS_ISO_A);
+  PALLAS_FE_FROM_HEX(constants.iso_b, PALLAS_ISO_B);
+  PALLAS_FE_FROM_HEX(constants.z, PALLAS_SSWU_Z);
+  PALLAS_FE_FROM_HEX(constants.theta, PALLAS_SSWU_THETA);
+  PALLAS_FE_FROM_HEX(constants.root_pow[0], PALLAS_ROOT_OF_UNITY);
+  for (int i = 0; i < PALLAS_ISOGENY_COUNT; i++) {
+    PALLAS_FE_FROM_HEX(constants.iso[i], iso_constants[i]);
   }
-#undef ZCASH_FE_FROM_HEX
+#undef PALLAS_FE_FROM_HEX
 
-  for (int k = 1; k <= ZCASH_PALLAS_TWO_ADICITY; k++) {
+  for (int k = 1; k <= PALLAS_TWO_ADICITY; k++) {
     fe_mul(constants.root_pow[k],
            constants.root_pow[k - 1],
            constants.root_pow[k - 1]);
@@ -703,50 +708,55 @@ void zcash_pallas_init(void) {
   mpz_clear(value);
 }
 
-void zcash_pallas_clear(void) {
+void pallas_clear(void) {
   mpz_clear(constants.p);
   mpz_clear(constants.q);
   mpz_clear(constants.t_half);
   memzero(&constants, sizeof(constants));
 }
 
-void zcash_pallas_to_base(const uint8_t *in, mpz_t out) {
-  mpz_import(out, ZCASH_PALLAS_WIDE_SIZE, -1, 1, 1, 0, in);
+void pallas_to_base(const uint8_t *in, mpz_t out) {
+  // ToBase^Orchard: Zcash Protocol Spec v2026.9.1 [NU7], section 4.2.3, p.40
+  mpz_import(out, PALLAS_WIDE_SIZE, -1, 1, 1, 0, in);
   mpz_mod(out, out, constants.p);
 }
 
-void zcash_pallas_to_scalar(const uint8_t *in, mpz_t out) {
-  mpz_import(out, ZCASH_PALLAS_WIDE_SIZE, -1, 1, 1, 0, in);
+void pallas_to_scalar(const uint8_t *in, mpz_t out) {
+  // ToScalar^Orchard: Zcash Protocol Spec v2026.9.1 [NU7], section 4.2.3, p.40
+  mpz_import(out, PALLAS_WIDE_SIZE, -1, 1, 1, 0, in);
   mpz_mod(out, out, constants.q);
 }
 
-bool zcash_pallas_base_from_bytes(const uint8_t *in, mpz_t out) {
-  mpz_import(out, ZCASH_PALLAS_ENCODING_SIZE, -1, 1, 1, 0, in);
+bool pallas_base_from_bytes(const uint8_t *in, mpz_t out) {
+  mpz_import(out, PALLAS_ENCODING_SIZE, -1, 1, 1, 0, in);
   return 0 > mpz_cmp(out, constants.p);
 }
 
-void zcash_pallas_fe_to_bytes(const mpz_t in, uint8_t *out) {
+void pallas_fe_to_bytes(const mpz_t in, uint8_t *out) {
   size_t count = 0;
-  memzero(out, ZCASH_PALLAS_ENCODING_SIZE);
+  memzero(out, PALLAS_ENCODING_SIZE);
   mpz_export(out, &count, -1, 1, 1, 0, in);
 }
 
-void zcash_pallas_point_to_bytes(const mpz_curve_point *point, uint8_t *out) {
-  memzero(out, ZCASH_PALLAS_ENCODING_SIZE);
+void pallas_point_to_bytes(const mpz_curve_point *point, uint8_t *out) {
+  // repr_P: Zcash Protocol Spec v2026.9.1 [NU7], section 5.4.9.6 "Pallas and
+  // Vesta", p.113
+  memzero(out, PALLAS_ENCODING_SIZE);
   if (mpz_curve_point_is_infinity(point)) {
     return;
   }
-  zcash_pallas_fe_to_bytes(point->x, out);
-  out[ZCASH_PALLAS_ENCODING_SIZE - 1] |=
-      (uint8_t)(mpz_tstbit(point->y, 0) << 7);
+  pallas_fe_to_bytes(point->x, out);
+  out[PALLAS_ENCODING_SIZE - 1] |= (uint8_t)(mpz_tstbit(point->y, 0) << 7);
 }
 
-bool zcash_pallas_point_from_bytes(const uint8_t *in, mpz_curve_point *point) {
-  uint8_t x_bytes[ZCASH_PALLAS_ENCODING_SIZE] = {0};
+bool pallas_point_from_bytes(const uint8_t *in, mpz_curve_point *point) {
+  // abst_P: Zcash Protocol Spec v2026.9.1 [NU7], section 5.4.9.6 "Pallas and
+  // Vesta", p.113
+  uint8_t x_bytes[PALLAS_ENCODING_SIZE] = {0};
   memcpy(x_bytes, in, sizeof(x_bytes));
-  int sign = x_bytes[ZCASH_PALLAS_ENCODING_SIZE - 1] >> 7;
-  x_bytes[ZCASH_PALLAS_ENCODING_SIZE - 1] &= 0x7F;
-  if (!zcash_pallas_base_from_bytes(x_bytes, point->x) ||
+  int sign = x_bytes[PALLAS_ENCODING_SIZE - 1] >> 7;
+  x_bytes[PALLAS_ENCODING_SIZE - 1] &= 0x7F;
+  if (!pallas_base_from_bytes(x_bytes, point->x) ||
       (0 == mpz_cmp_ui(point->x, 0) && 0 == sign)) {
     // non-canonical x, or the encoding of the identity
     return false;
@@ -768,8 +778,8 @@ bool zcash_pallas_point_from_bytes(const uint8_t *in, mpz_curve_point *point) {
   return true;
 }
 
-void zcash_pallas_point_to_jacobian(const mpz_curve_point *point,
-                                    zcash_pallas_jacobian_t *out) {
+void pallas_point_to_jacobian(const mpz_curve_point *point,
+                              pallas_jacobian_t *out) {
   if (mpz_curve_point_is_infinity(point)) {
     fe_copy(out->x, constants.zero);
     fe_copy(out->y, constants.one);
@@ -781,8 +791,8 @@ void zcash_pallas_point_to_jacobian(const mpz_curve_point *point,
   fe_copy(out->z, constants.one);
 }
 
-void zcash_pallas_jacobian_to_point(const zcash_pallas_jacobian_t *in,
-                                    mpz_curve_point *point) {
+void pallas_jacobian_to_point(const pallas_jacobian_t *in,
+                              mpz_curve_point *point) {
   if (fe_equal(in->z, constants.zero)) {
     mpz_curve_point_set_infinity(point);
     return;
@@ -798,12 +808,14 @@ void zcash_pallas_jacobian_to_point(const zcash_pallas_jacobian_t *in,
   fe_to_mpz(point->y, t);
 }
 
-void zcash_pallas_hash_to_jacobian(const char *domain,
-                                   const uint8_t *msg,
-                                   size_t msg_len,
-                                   zcash_pallas_jacobian_t *point) {
+void pallas_hash_to_jacobian(const char *domain,
+                             const uint8_t *msg,
+                             size_t msg_len,
+                             pallas_jacobian_t *point) {
+  // GroupHash_P: Zcash Protocol Spec v2026.9.1 [NU7], section 5.4.9.8,
+  // p.114-117 (see header)
   mpz_t u0, u1;
-  zcash_pallas_jacobian_t q0, q1;
+  pallas_jacobian_t q0, q1;
   mpz_init(u0);
   mpz_init(u1);
 
@@ -818,17 +830,20 @@ void zcash_pallas_hash_to_jacobian(const char *domain,
   mpz_clear(u1);
 }
 
-void zcash_pallas_hash_to_curve(const char *domain,
-                                const uint8_t *msg,
-                                size_t msg_len,
-                                mpz_curve_point *point) {
-  zcash_pallas_jacobian_t jacobian;
-  zcash_pallas_hash_to_jacobian(domain, msg, msg_len, &jacobian);
-  zcash_pallas_jacobian_to_point(&jacobian, point);
+void pallas_hash_to_curve(const char *domain,
+                          const uint8_t *msg,
+                          size_t msg_len,
+                          mpz_curve_point *point) {
+  // GroupHash_P: Zcash Protocol Spec v2026.9.1 [NU7], section 5.4.9.8,
+  // p.114-117 (see header)
+  pallas_jacobian_t jacobian;
+  pallas_hash_to_jacobian(domain, msg, msg_len, &jacobian);
+  pallas_jacobian_to_point(&jacobian, point);
 }
 
-bool zcash_pallas_incomplete_add(const zcash_pallas_jacobian_t *p,
-                                 zcash_pallas_jacobian_t *q) {
+bool pallas_incomplete_add(const pallas_jacobian_t *p, pallas_jacobian_t *q) {
+  // incomplete addition: Zcash Protocol Spec v2026.9.1 [NU7], section 5.4.1.9
+  // "Sinsemilla Hash Function", p.88
   if (fe_equal(p->z, constants.zero) || fe_equal(q->z, constants.zero)) {
     return false;
   }
@@ -845,20 +860,20 @@ bool zcash_pallas_incomplete_add(const zcash_pallas_jacobian_t *p,
   return true;
 }
 
-void zcash_pallas_point_add(const mpz_curve_point *p, mpz_curve_point *q) {
-  zcash_pallas_jacobian_t jp, jq;
-  zcash_pallas_point_to_jacobian(p, &jp);
-  zcash_pallas_point_to_jacobian(q, &jq);
+void pallas_point_add(const mpz_curve_point *p, mpz_curve_point *q) {
+  pallas_jacobian_t jp, jq;
+  pallas_point_to_jacobian(p, &jp);
+  pallas_point_to_jacobian(q, &jq);
   jacobian_add(constants.zero, &jp, &jq);
-  zcash_pallas_jacobian_to_point(&jq, q);
+  pallas_jacobian_to_point(&jq, q);
 }
 
-void zcash_pallas_point_multiply(const mpz_t k,
-                                 const mpz_curve_point *p,
-                                 mpz_curve_point *res) {
+void pallas_point_multiply(const mpz_t k,
+                           const mpz_curve_point *p,
+                           mpz_curve_point *res) {
   // most significant bit first double-and-add; k is not secret here
-  zcash_pallas_jacobian_t base, acc;
-  zcash_pallas_point_to_jacobian(p, &base);
+  pallas_jacobian_t base, acc;
+  pallas_point_to_jacobian(p, &base);
   fe_copy(acc.x, constants.zero);
   fe_copy(acc.y, constants.one);
   fe_copy(acc.z, constants.zero);
@@ -870,5 +885,5 @@ void zcash_pallas_point_multiply(const mpz_t k,
       jacobian_add(constants.zero, &base, &acc);
     }
   }
-  zcash_pallas_jacobian_to_point(&acc, res);
+  pallas_jacobian_to_point(&acc, res);
 }

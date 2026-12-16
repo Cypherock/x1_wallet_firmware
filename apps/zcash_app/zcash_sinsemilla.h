@@ -16,7 +16,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "zcash_pallas.h"
+#include "mpz_pallas.h"
 
 /*****************************************************************************
  * MACROS AND DEFINES
@@ -37,8 +37,9 @@
 /**
  * @brief Computes the extracted Orchard note commitment
  * cmx = x(NoteCommit(g_d, pk_d, v, rho, psi, rcm)).
- * @details The Sinsemilla points S[i] are derived on the fly with
- * hash-to-curve, no table is stored. Requires zcash_pallas_init().
+ * @details Packs the NoteCommit message and calls sinsemilla_commit() of
+ * mpz_sinsemilla.h. The Sinsemilla points S[i] are derived on the fly with
+ * hash-to-curve, no table is stored. Requires pallas_init().
  * Zcash Protocol Spec v2026.9.1 [NU7],
  * https://zips.z.cash/protocol/protocol.pdf
  * - NoteCommit^Orchard = SinsemillaCommit("z.cash:Orchard-NoteCommit",

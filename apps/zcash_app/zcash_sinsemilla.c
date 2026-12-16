@@ -63,7 +63,8 @@
 #include "zcash_sinsemilla.h"
 
 #include "mini-gmp.h"
-#include "zcash_pallas_constants.h"
+#include "mpz_sinsemilla.h"
+#include "zcash_note_commit_constants.h"
 
 /*****************************************************************************
  * EXTERN VARIABLES
@@ -74,35 +75,26 @@
  *****************************************************************************/
 
 #define SIZE_HEX 16
-// Sinsemilla processes the message in chunks of K = 10 bits
-#define ZCASH_SINSEMILLA_K 10
-#define ZCASH_SINSEMILLA_S_DOMAIN "z.cash:SinsemillaS"
 // g_d (256) || pk_d (256) || v (64) || rho (255) || psi (255)
 #define ZCASH_NOTE_COMMIT_BITS (256 + 256 + 64 + 255 + 255)
-#define ZCASH_NOTE_COMMIT_CHUNKS                                               \
-  ((ZCASH_NOTE_COMMIT_BITS + ZCASH_SINSEMILLA_K - 1) / ZCASH_SINSEMILLA_K)
+#define ZCASH_NOTE_COMMIT_BYTES ((ZCASH_NOTE_COMMIT_BITS + 7) / 8)
 
 /*****************************************************************************
  * PRIVATE TYPEDEFS
  *****************************************************************************/
-
-typedef struct {
-  const uint8_t *g_d;
-  const uint8_t *pk_d;
-  uint8_t value[8];
-  const uint8_t *rho;
-  const uint8_t *psi;
-} note_commit_msg_t;
 
 /*****************************************************************************
  * STATIC FUNCTION PROTOTYPES
  *****************************************************************************/
 
 /**
- * @brief Returns the bit at index (little-endian bit order) of the note
- * commitment message; bits past the message are the zero padding.
+ * @brief Appends the first n_bits of in (little-endian bit order) to the
+ * message at the bit offset, and advances the offset.
  */
-static uint32_t msg_bit(const note_commit_msg_t *msg, uint32_t index);
+static void append_bits(uint8_t *msg,
+                        size_t *offset,
+                        const uint8_t *in,
+                        size_t n_bits);
 
 /*****************************************************************************
  * STATIC VARIABLES
@@ -116,26 +108,14 @@ static uint32_t msg_bit(const note_commit_msg_t *msg, uint32_t index);
  * STATIC FUNCTIONS
  *****************************************************************************/
 
-static uint32_t msg_bit(const note_commit_msg_t *msg, uint32_t index) {
-  const uint8_t *bytes = NULL;
-  if (256 > index) {
-    bytes = msg->g_d;
-  } else if (512 > index) {
-    bytes = msg->pk_d;
-    index -= 256;
-  } else if (576 > index) {
-    bytes = msg->value;
-    index -= 512;
-  } else if (831 > index) {
-    bytes = msg->rho;
-    index -= 576;
-  } else if (ZCASH_NOTE_COMMIT_BITS > index) {
-    bytes = msg->psi;
-    index -= 831;
-  } else {
-    return 0;
+static void append_bits(uint8_t *msg,
+                        size_t *offset,
+                        const uint8_t *in,
+                        size_t n_bits) {
+  for (size_t i = 0; i < n_bits; i++, (*offset)++) {
+    uint8_t bit = (in[i / 8] >> (i % 8)) & 1;
+    msg[*offset / 8] |= bit << (*offset % 8);
   }
-  return (bytes[index / 8] >> (index % 8)) & 1;
 }
 
 /*****************************************************************************
@@ -149,56 +129,46 @@ bool zcash_sinsemilla_note_commit(const uint8_t *g_d,
                                   const uint8_t *psi,
                                   const mpz_t rcm,
                                   uint8_t *cmx) {
-  note_commit_msg_t msg = {.g_d = g_d, .pk_d = pk_d, .rho = rho, .psi = psi};
+  // NoteCommit^Orchard = SinsemillaCommit("z.cash:Orchard-NoteCommit",
+  // g_d || pk_d || I2LEBSP_64(v) || rho || psi): Zcash Protocol Spec v2026.9.1
+  // [NU7], section 5.4.8.4 "Sinsemilla commitments", p.105
+  uint8_t value_le[8] = {0};
   for (int i = 0; i < 8; i++) {
-    msg.value[i] = (uint8_t)(value >> (8 * i));
+    value_le[i] = (uint8_t)(value >> (8 * i));
   }
+  uint8_t msg[ZCASH_NOTE_COMMIT_BYTES] = {0};
+  size_t offset = 0;
+  append_bits(msg, &offset, g_d, 256);
+  append_bits(msg, &offset, pk_d, 256);
+  append_bits(msg, &offset, value_le, 64);
+  append_bits(msg, &offset, rho, 255);
+  append_bits(msg, &offset, psi, 255);
 
-  zcash_pallas_jacobian_t acc, sum, s;
-  mpz_curve_point point, blind;
-  mpz_curve_point_init(&point);
-  mpz_curve_point_init(&blind);
+  mpz_curve_point q, r, cm;
+  mpz_curve_point_init(&q);
+  mpz_curve_point_init(&r);
+  mpz_curve_point_init(&cm);
   // Q = GroupHash_P("z.cash:SinsemillaQ", "z.cash:Orchard-NoteCommit-M") and
   // R = GroupHash_P("z.cash:Orchard-NoteCommit-r", ""): Zcash Protocol Spec
   // v2026.9.1 [NU7], sections 5.4.1.9 (p.88) and 5.4.8.4 (p.105).
   // Gap: the spec does not print Q and R. Their values are generated with
   // pasta_curves 0.6 and checked by the cmx vector in zcash_note_tests.c.
-  mpz_set_str(point.x, ZCASH_NOTE_COMMIT_Q_X, SIZE_HEX);
-  mpz_set_str(point.y, ZCASH_NOTE_COMMIT_Q_Y, SIZE_HEX);
-  zcash_pallas_point_to_jacobian(&point, &acc);
+  mpz_set_str(q.x, ZCASH_NOTE_COMMIT_Q_X, SIZE_HEX);
+  mpz_set_str(q.y, ZCASH_NOTE_COMMIT_Q_Y, SIZE_HEX);
+  mpz_set_str(r.x, ZCASH_NOTE_COMMIT_R_X, SIZE_HEX);
+  mpz_set_str(r.y, ZCASH_NOTE_COMMIT_R_Y, SIZE_HEX);
 
-  // acc = (acc + S[chunk]) + acc for every 10-bit chunk
-  bool status = true;
-  for (uint32_t chunk = 0; status && chunk < ZCASH_NOTE_COMMIT_CHUNKS;
-       chunk++) {
-    uint32_t index = 0;
-    for (uint32_t bit = 0; bit < ZCASH_SINSEMILLA_K; bit++) {
-      index |= msg_bit(&msg, chunk * ZCASH_SINSEMILLA_K + bit) << bit;
-    }
-    uint8_t index_le[4] = {
-        index & 0xFF, (index >> 8) & 0xFF, (index >> 16) & 0xFF, index >> 24};
-    zcash_pallas_hash_to_jacobian(
-        ZCASH_SINSEMILLA_S_DOMAIN, index_le, sizeof(index_le), &s);
-
-    sum = acc;
-    status = zcash_pallas_incomplete_add(&s, &sum) &&
-             zcash_pallas_incomplete_add(&sum, &acc);
-  }
-
+  bool status =
+      sinsemilla_commit(&q, &r, rcm, msg, ZCASH_NOTE_COMMIT_BITS, &cm) &&
+      !mpz_curve_point_is_infinity(&cm);
   if (status) {
-    // cm = acc + [rcm] R
-    mpz_set_str(point.x, ZCASH_NOTE_COMMIT_R_X, SIZE_HEX);
-    mpz_set_str(point.y, ZCASH_NOTE_COMMIT_R_Y, SIZE_HEX);
-    zcash_pallas_point_multiply(rcm, &point, &blind);
-    zcash_pallas_jacobian_to_point(&acc, &point);
-    zcash_pallas_point_add(&blind, &point);
-    status = !mpz_curve_point_is_infinity(&point);
-  }
-  if (status) {
-    zcash_pallas_fe_to_bytes(point.x, cmx);
+    // cmx = Extract_P(cm): section 5.4.9.7 "Coordinate Extractor for Pallas",
+    // p.113
+    pallas_fe_to_bytes(cm.x, cmx);
   }
 
-  mpz_curve_point_clear(&point);
-  mpz_curve_point_clear(&blind);
+  mpz_curve_point_clear(&q);
+  mpz_curve_point_clear(&r);
+  mpz_curve_point_clear(&cm);
   return status;
 }
