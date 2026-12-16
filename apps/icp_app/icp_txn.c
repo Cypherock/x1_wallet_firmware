@@ -769,6 +769,7 @@ void icp_sign_transaction(icp_query_t *query) {
   if (handle_initiate_query(query) && fetch_valid_input(query) &&
       get_user_verification() && sign_txn(&signature) &&
       send_signature(query, &signature)) {
+    exchange_app_complete_caq();
     delay_scr_init(ui_text_check_cysync, DELAY_TIME);
   }
 

@@ -481,6 +481,7 @@ void tron_sign_transaction(tron_query_t *query) {
   if (tron_handle_initiate_query(query) &&
       tron_fetch_valid_transaction(query) && tron_get_user_verification() &&
       fetch_seed(query, seed) && send_signature(query, seed, &sig)) {
+    exchange_app_complete_caq();
     delay_scr_init(ui_text_check_cysync, DELAY_TIME);
   }
 

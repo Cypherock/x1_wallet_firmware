@@ -481,6 +481,7 @@ void evm_sign_transaction(evm_query_t *query) {
   if (handle_initiate_query(query) && fetch_valid_transaction(query) &&
       get_user_verification() && sign_transaction(&sig) &&
       send_signature(query, &sig)) {
+    exchange_app_complete_caq();
     delay_scr_init(ui_text_check_cysync, DELAY_TIME);
   }
 
