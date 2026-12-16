@@ -792,12 +792,15 @@ static bool sign_txn(uint8_t *signature_buffer) {
     return false;
   }
 
-  // a deployment must be of the user's own account, the one the receive flow
-  // shows for this key
-  if (STARKNET_SIGN_TXN_UNSIGNED_TXN_DEPLOY_TXN_TAG ==
-          starknet_txn_context->which_type &&
-      !starknet_is_own_argent_address(
-          stark_pub_key, starknet_txn_context->deploy_txn->contract_address)) {
+  // an invoke must be sent from, and a deployment must be of, the user's own
+  // account: the one the receive flow shows for this key. The sender is signed
+  // but not shown.
+  const uint8_t *account =
+      STARKNET_SIGN_TXN_UNSIGNED_TXN_DEPLOY_TXN_TAG ==
+              starknet_txn_context->which_type
+          ? starknet_txn_context->deploy_txn->contract_address
+          : starknet_txn_context->invoke_txn->sender_address;
+  if (!starknet_is_own_argent_address(stark_pub_key, account)) {
     memzero(stark_key, sizeof(stark_key));
     starknet_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                         ERROR_DATA_FLOW_INVALID_DATA);
