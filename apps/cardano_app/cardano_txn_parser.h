@@ -70,6 +70,12 @@ typedef struct {
  *    rejected.
  *  - every output is a base or enterprise address of CARDANO_NETWORK_ID.
  *
+ * transaction_body (Conway CDDL):
+ * https://github.com/IntersectMBO/cardano-ledger/blob/9ef91412eec246062fa811513bc7e3f5d472c0fb/eras/conway/impl/cddl/data/conway.cddl#L107-L128
+ * Address formats: https://cips.cardano.org/cip/CIP-0019
+ * Hardware wallet restrictions on transactions:
+ * https://cips.cardano.org/cip/CIP-0021
+ *
  * @param[in]  txn       The CBOR transaction body
  * @param[in]  txn_size  Size of txn in bytes
  * @param[out] out       The fee and outputs of the body

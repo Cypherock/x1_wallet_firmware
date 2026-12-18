@@ -62,6 +62,8 @@ bool convert_bits_bech32(uint8_t *out_buf,
  * payment : m/1852'/1815'/a'/0/i
  * stake   : m/1852'/1815'/a'/2/0
  * where the account a' is between 0' and 99'
+ * Purpose, coin type and roles (0 external, 1 internal, 2 stake) follow
+ * CIP-1852: https://cips.cardano.org/cip/CIP-1852
  *
  * but since the device only ever sends payment derivation path, we need to
  * verify that.
@@ -81,6 +83,7 @@ bool cardano_derivation_path_guard(const uint32_t *path, uint8_t levels)
  * @brief Verifies a cardano account derivation path
  * @details Only m/1852'/1815'/a' with the account a' between 0' and 99' is
  * accepted, the same accounts allowed by cardano_derivation_path_guard.
+ * This is the account level of CIP-1852: https://cips.cardano.org/cip/CIP-1852
  *
  * @param[in] path      The derivation path as an uint32 array
  * @param[in] levels    The number of levels in the derivation path
@@ -122,12 +125,15 @@ void stake_derv_from_payment(
 /**
  * @brief Gets stake public ADDRESS from stake public key
  * @details
- * Reward Address
- * addr = 0xe0 | network_id + blake2b_hash(stake_wallet_public_key)
+ * Reward Address (CIP-19 header type 14, key hash)
+ * addr = 0xe0 | network_id + blake2b_224(stake_wallet_public_key)
  *
  * network id:
  *    0x01 = mainnet
- *    0x02 = testnet
+ *    0x00 = testnets
+ *
+ * Header and network id: https://cips.cardano.org/cip/CIP-0019
+ * Bech32 prefix (stake, stake_test): https://cips.cardano.org/cip/CIP-0005
  *
  * @param[in] public_key            public key derived for stake addr
  * @param[out] out_stake_addr       Stake addr buffer
@@ -139,7 +145,12 @@ bool get_stake_addr(const uint8_t stake_pub_key[CARDANO_PUBLIC_KEY_SIZE],
 
 /**
  * @brief Computes payment address
- * @details
+ * @details Base address with a payment key hash and a stake key hash, CIP-19
+ * header type 0:
+ * addr = 0x00 | network_id + blake2b_224(payment_key) + blake2b_224(stake_key)
+ *
+ * Header and network id: https://cips.cardano.org/cip/CIP-0019
+ * Bech32 prefix (addr, addr_test): https://cips.cardano.org/cip/CIP-0005
  *
  * @param[in]  stake_pub_key    Stake public key
  * @param[in]  payment_pub_key  External/payment public key
@@ -174,6 +185,10 @@ bool cardano_derivation_scheme_guard(cardano_derivation_scheme_t scheme)
  * requested derivation scheme (CIP-3)
  * @details Ledger makes the secret from the BIP39 seed, Icarus from the
  * mnemonic entropy. Errors and rejections are sent to the host.
+ * Icarus:
+ * https://github.com/cardano-foundation/CIPs/blob/master/CIP-0003/Icarus.md
+ * Ledger:
+ * https://github.com/cardano-foundation/CIPs/blob/master/CIP-0003/Ledger_BitBox02.md
  *
  * @param[in] wallet_id   The wallet to reconstruct
  * @param[in] scheme      The derivation scheme
