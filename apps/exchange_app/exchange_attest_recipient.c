@@ -191,4 +191,5 @@ void exchange_attest_recipient(exchange_query_t *query) {
   result.attest_recipient.which_response =
       EXCHANGE_ATTEST_RECIPIENT_RESPONSE_RESULT_TAG;
   exchange_send_result(&result);
+  exchange_app_complete_caq();
 }
