@@ -102,22 +102,52 @@ void clear_wallet_data() {
   memzero(&wallet_credential_data, sizeof(wallet_credential_data));
 }
 
+/// Associated data of a version 2 share tag
+static const char SHARE_ENCRYPTION_AAD[] = "Cypherock X1 wallet share v2";
+
+static bool is_share_encryption_v2(const uint8_t *encryption_data) {
+  return SHARE_ENCRYPTION_VERSION_2 ==
+         encryption_data[SHARE_ENCRYPTION_VERSION_INDEX];
+}
+
+/// All shares of a wallet carry the same wallet nonce (cards and flash are
+/// matched by it), so the share's x-coordinate makes each nonce distinct
+static void get_share_nonce(const uint8_t *encryption_data,
+                            uint8_t xcor,
+                            uint8_t nonce[NONCE_SIZE]) {
+  memcpy(nonce, encryption_data, NONCE_SIZE);
+  nonce[NONCE_SIZE - 1] ^= xcor;
+}
+
 bool encrypt_shares() {
   uint8_t share[BLOCK_SIZE];
+  uint8_t nonce[NONCE_SIZE];
   chacha20poly1305_ctx ctx;
   for (int i = 0; i < wallet.total_number_of_shares; i++) {
-    rfc7539_init(&ctx,
-                 wallet_credential_data.password_single_hash,
-                 wallet_shamir_data.share_encryption_data[i]);
-    rfc7539_auth(&ctx, wallet_shamir_data.mnemonic_shares[i], BLOCK_SIZE);
-    chacha20poly1305_encrypt(
-        &ctx, wallet_shamir_data.mnemonic_shares[i], share, BLOCK_SIZE);
-    chacha20poly1305_finish(
-        &ctx,
-        (uint8_t *)(wallet_shamir_data.share_encryption_data[i] +
-                    PADDED_NONCE_SIZE));
+    uint8_t *encryption_data = wallet_shamir_data.share_encryption_data[i];
+    uint8_t *mac = encryption_data + PADDED_NONCE_SIZE;
+    if (is_share_encryption_v2(encryption_data)) {
+      get_share_nonce(encryption_data, (uint8_t)(i + 1), nonce);
+      rfc7539_init(&ctx, wallet_credential_data.password_single_hash, nonce);
+      rfc7539_auth(&ctx,
+                   (const uint8_t *)SHARE_ENCRYPTION_AAD,
+                   sizeof(SHARE_ENCRYPTION_AAD) - 1);
+      chacha20poly1305_encrypt(
+          &ctx, wallet_shamir_data.mnemonic_shares[i], share, BLOCK_SIZE);
+      rfc7539_finish(&ctx, sizeof(SHARE_ENCRYPTION_AAD) - 1, BLOCK_SIZE, mac);
+    } else {
+      rfc7539_init(
+          &ctx, wallet_credential_data.password_single_hash, encryption_data);
+      rfc7539_auth(&ctx, wallet_shamir_data.mnemonic_shares[i], BLOCK_SIZE);
+      chacha20poly1305_encrypt(
+          &ctx, wallet_shamir_data.mnemonic_shares[i], share, BLOCK_SIZE);
+      chacha20poly1305_finish(&ctx, mac);
+    }
     memcpy(wallet_shamir_data.mnemonic_shares[i], share, BLOCK_SIZE);
   }
+  memzero(share, sizeof(share));
+  memzero(nonce, sizeof(nonce));
+  memzero(&ctx, sizeof(ctx));
 
   return true;
 }
@@ -125,27 +155,56 @@ bool encrypt_shares() {
 bool decrypt_shares() {
   // always consider 4 shares for decryption
   uint8_t share[BLOCK_SIZE];
+  uint8_t nonce[NONCE_SIZE];
+  uint8_t mac[WALLET_MAC_SIZE];
   chacha20poly1305_ctx ctx;
+  bool tags_match = true;
   for (int i = 0; i < wallet.total_number_of_shares; i++) {
-    rfc7539_init(&ctx,
-                 wallet_credential_data.password_single_hash,
-                 wallet_shamir_data.share_encryption_data[i]);
-    rfc7539_auth(&ctx, wallet_shamir_data.mnemonic_shares[i], BLOCK_SIZE);
-    chacha20poly1305_decrypt(
-        &ctx, wallet_shamir_data.mnemonic_shares[i], share, BLOCK_SIZE);
-    chacha20poly1305_finish(
-        &ctx,
-        (uint8_t *)(wallet_shamir_data.share_encryption_data[i] +
-                    PADDED_NONCE_SIZE));
-    // TODO: Add mac comparison for decryption verification
+    uint8_t *encryption_data = wallet_shamir_data.share_encryption_data[i];
+    if (is_share_encryption_v2(encryption_data)) {
+      const uint8_t xcor = wallet_shamir_data.share_x_coords[i];
+      get_share_nonce(encryption_data, xcor, nonce);
+      rfc7539_init(&ctx, wallet_credential_data.password_single_hash, nonce);
+      rfc7539_auth(&ctx,
+                   (const uint8_t *)SHARE_ENCRYPTION_AAD,
+                   sizeof(SHARE_ENCRYPTION_AAD) - 1);
+      chacha20poly1305_decrypt(
+          &ctx, wallet_shamir_data.mnemonic_shares[i], share, BLOCK_SIZE);
+      rfc7539_finish(&ctx, sizeof(SHARE_ENCRYPTION_AAD) - 1, BLOCK_SIZE, mac);
+      // card shares carry their tag; the device share's tag is not kept on
+      // flash, and the rebuilt seed is checked against the wallet id
+      if (0 < xcor && TOTAL_NUMBER_OF_SHARES > xcor) {
+        uint8_t diff = 0;
+        for (size_t k = 0; k < sizeof(mac); k++) {
+          diff |= mac[k] ^ encryption_data[PADDED_NONCE_SIZE + k];
+        }
+        tags_match &= (0 == diff);
+      }
+    } else {
+      rfc7539_init(
+          &ctx, wallet_credential_data.password_single_hash, encryption_data);
+      rfc7539_auth(&ctx, wallet_shamir_data.mnemonic_shares[i], BLOCK_SIZE);
+      chacha20poly1305_decrypt(
+          &ctx, wallet_shamir_data.mnemonic_shares[i], share, BLOCK_SIZE);
+      chacha20poly1305_finish(&ctx, encryption_data + PADDED_NONCE_SIZE);
+      // TODO: Add mac comparison for decryption verification
+    }
     memcpy(wallet_shamir_data.mnemonic_shares[i], share, BLOCK_SIZE);
   }
+  memzero(share, sizeof(share));
+  memzero(nonce, sizeof(nonce));
+  memzero(mac, sizeof(mac));
+  memzero(&ctx, sizeof(ctx));
   memzero(wallet_credential_data.password_single_hash,
           sizeof(wallet_credential_data.password_single_hash));
   memzero(wallet_shamir_data.share_encryption_data,
           sizeof(wallet_shamir_data.share_encryption_data));
+  if (!tags_match) {
+    memzero(wallet_shamir_data.mnemonic_shares,
+            sizeof(wallet_shamir_data.mnemonic_shares));
+  }
 
-  return true;
+  return tags_match;
 }
 
 void calculate_checksum(const Wallet *wallet, uint8_t *checksum) {

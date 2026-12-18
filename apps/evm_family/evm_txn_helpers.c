@@ -145,7 +145,8 @@ static bool evm_parse_legacy(const uint8_t *data,
   item_bytes_len =
       get_decode_length(data + offset, data_size - offset, &decoded_len, &type);
   offset += decoded_len;
-  if (type != LIST)
+  // the transaction list must span the whole buffer
+  if (type != LIST || decoded_len + item_bytes_len != data_size)
     return false;
 
   // nonce
@@ -161,6 +162,8 @@ static bool evm_parse_legacy(const uint8_t *data,
            data_size,
            item_bytes_len,
            &offset);
+  if (offset < 0)
+    return false;
 
   // gas price
   item_bytes_len =
@@ -175,6 +178,8 @@ static bool evm_parse_legacy(const uint8_t *data,
            data_size,
            item_bytes_len,
            &offset);
+  if (offset < 0)
+    return false;
 
   // gas limit
   item_bytes_len =
@@ -189,6 +194,8 @@ static bool evm_parse_legacy(const uint8_t *data,
            data_size,
            item_bytes_len,
            &offset);
+  if (offset < 0)
+    return false;
 
   // to address
   item_bytes_len =
@@ -196,12 +203,18 @@ static bool evm_parse_legacy(const uint8_t *data,
   offset += decoded_len;
   if (type != STRING)
     return false;
+  // contract creation (empty `to`) or a short address would be shown as a
+  // send to a zero-padded address; only plain 20-byte recipients are signed
+  if (EVM_ADDRESS_LENGTH != item_bytes_len)
+    return false;
   s_memcpy(utxn_ptr->to_address,
            sizeof(utxn_ptr->to_address),
            data,
            data_size,
            item_bytes_len,
            &offset);
+  if (offset < 0)
+    return false;
 
   // value
   item_bytes_len =
@@ -216,6 +229,8 @@ static bool evm_parse_legacy(const uint8_t *data,
            data_size,
            item_bytes_len,
            &offset);
+  if (offset < 0)
+    return false;
 
   // data
   item_bytes_len =
@@ -240,6 +255,8 @@ static bool evm_parse_legacy(const uint8_t *data,
            data_size,
            item_bytes_len,
            &offset);
+  if (offset < 0)
+    return false;
 
   // r: Should be dummy (i.e. 0); no storage needed
   item_bytes_len =
@@ -431,6 +448,9 @@ bool evm_decode_unsigned_txn(const uint8_t *data,
                              size_t data_size,
                              evm_txn_context_t *txn_context) {
   bool status = false;
+  if (NULL == data || 0 == data_size) {
+    return false;
+  }
   uint8_t txn_version = data[0] > 0x7f ? 0 : data[0];
   switch (txn_version) {
     case 0:
@@ -466,6 +486,10 @@ bool evm_validate_unsigned_txn(const evm_txn_context_t *txn_context) {
       (is_zero(utxn_ptr->gas_limit, utxn_ptr->gas_limit_size[0])) ||
       // Check if the gas price is non-zero
       (is_zero(utxn_ptr->gas_price, utxn_ptr->gas_price_size[0])) ||
+      // reject gas fields wider than 8 bytes here so the fee
+      // computation's ASSERT (eth_get_fee_string) can never reset the device on
+      // a malformed txn. See evm_txn_helpers.c line 409
+      (utxn_ptr->gas_limit_size[0] > 8 || utxn_ptr->gas_price_size[0] > 8) ||
       // Check if the chain id from app matches with the chain id from the
       // unsigned transaction
       (cy_read_be(utxn_ptr->chain_id, utxn_ptr->chain_id_size[0]) !=
@@ -513,7 +537,7 @@ uint32_t eth_get_value(const evm_txn_context_t *txn_context, char *value) {
   }
 }
 
-void eth_get_fee_string(const evm_unsigned_txn *utxn_ptr,
+bool eth_get_fee_string(const evm_unsigned_txn *utxn_ptr,
                         char *fee_decimal_string,
                         uint8_t size,
                         uint8_t decimal) {
@@ -537,11 +561,11 @@ void eth_get_fee_string(const evm_unsigned_txn *utxn_ptr,
   cy_reverse_byte_array(fee, sizeof(fee));
   byte_array_to_hex_string(
       fee, sizeof(fee), fee_hex_string, sizeof(fee_hex_string));
-  convert_byte_array_to_decimal_string(sizeof(fee_hex_string) - 1,
-                                       decimal,
-                                       fee_hex_string,
-                                       fee_decimal_string,
-                                       size);
+  return convert_byte_array_to_decimal_string(sizeof(fee_hex_string) - 1,
+                                              decimal,
+                                              fee_hex_string,
+                                              fee_decimal_string,
+                                              size);
 }
 
 uint8_t evm_get_decimal(const evm_txn_context_t *txn_context) {

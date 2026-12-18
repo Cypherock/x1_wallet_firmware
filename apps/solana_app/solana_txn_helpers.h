@@ -26,6 +26,9 @@
 #define SOLANA_DECIMAL (9U)
 
 #define SOLANA_ACCOUNT_ADDRESS_LENGTH 32
+// rent-exempt minimum of a 200-byte stake account: (128 + 200) bytes x 3480
+// lamports per byte-year x 2 years. A split funds its new account with this.
+#define SOLANA_STAKE_ACCOUNT_RENT_EXEMPT_RESERVE 2282880ULL
 #define SOLANA_BLOCKHASH_LENGTH 32
 
 /// v0 versioned transaction message prefix byte (MSB set = version number in
@@ -152,6 +155,7 @@ enum SOLANA_ERROR_CODES {
   SOL_V_UNSUPPORTED_SPLIT_COUNT,
   SOL_V_MIXED_STAKE_OPERATION,
   SOL_ALLOCATION_FAILED,
+  SOL_V_SPLIT_FUNDING_TOO_HIGH,
 };
 
 // Which union member of solana_instruction.program is populated. Only set for
@@ -206,6 +210,7 @@ typedef struct solana_create_account_with_seed_data {
   // base. new_account isnt stored/validated, System Program enforces
   // new_account == create_with_seed(base, seed, owner) on-chain
   uint8_t *from_account;
+  uint8_t *new_account;    // accounts_index[1]: the stake account funded
   uint8_t *base_account;
   uint8_t *base;
   uint64_t lamports;
@@ -218,13 +223,17 @@ typedef struct solana_create_account_with_seed_data {
    https://docs.rs/solana-sdk/1.10.8/solana_sdk/stake/instruction/enum.StakeInstruction.html#variant.Initialize
  */
 typedef struct solana_stake_initialize_data {
+  uint8_t *stake_account;    // accounts_index[0]
   uint8_t *staker;
   uint8_t *withdrawer;
+  uint64_t lockup_unix_timestamp;
+  uint64_t lockup_epoch;
 } solana_stake_initialize_data;
 
 // See:
 // https://docs.rs/solana-sdk/1.10.8/solana_sdk/stake/instruction/enum.StakeInstruction.html#variant.DelegateStake
 typedef struct solana_stake_delegate_data {
+  uint8_t *stake_account;    // accounts_index[0]
   uint8_t *vote_account;
   uint8_t *authorized_account;
 } solana_stake_delegate_data;
@@ -298,6 +307,12 @@ typedef struct solana_instruction {
  * Ref: https://solana.com/docs/core/transactions#limits */
 #define SOLANA_MAX_INSTRUCTION_COUNT 22
 
+/* Compute budget defaults applied by the runtime when a transaction has no
+ * SetComputeUnitLimit (the largest per-instruction default is used).
+ * Ref: https://solana.com/docs/core/fees#compute-unit-limit */
+#define SOLANA_DEFAULT_INSTRUCTION_COMPUTE_UNIT_LIMIT 200000
+#define SOLANA_MAX_COMPUTE_UNIT_LIMIT 1400000
+
 // Reference :
 // https://docs.solana.com/developing/programming-model/transactions#anatomy-of-a-transaction
 typedef struct solana_unsigned_txn {
@@ -327,6 +342,7 @@ typedef struct {
   uint8_t deactivate_instruction_count;
   uint8_t withdraw_instruction_count;
   uint64_t total_withdraw_lamports;
+  bool is_token_transfer;
 } solana_txn_extra_data;
 
 /*****************************************************************************
@@ -341,11 +357,14 @@ typedef struct {
  * @brief Get the compact array size and number of bytes used to store the size
  *
  * @param data the compact array
+ * @param remaining bytes available at data; reads never go beyond it
  * @param size the size of the compact array
+ * @param error set to SOL_OK, or an error for a truncated or invalid encoding
  * @return uint16_t number of bytes used to store the size
  */
 
 uint16_t get_compact_array_size(const uint8_t *data,
+                                uint32_t remaining,
                                 uint16_t *size,
                                 int *error);
 
@@ -388,10 +407,12 @@ int solana_validate_unsigned_txn(const solana_unsigned_txn *utxn);
  *
  * @param byte_array    pointer to serialized array of unsigned transaction to
  * be modified
+ * @param byte_array_size size of byte_array
  * @param blockhash     pointer to array of latest blockhash
  * @return int
  */
 int solana_update_blockhash_in_byte_array(uint8_t *byte_array,
+                                          uint32_t byte_array_size,
                                           const uint8_t *blockhash);
 
 /**

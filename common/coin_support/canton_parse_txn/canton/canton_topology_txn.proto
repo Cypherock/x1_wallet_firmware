@@ -113,6 +113,10 @@ message PartyToParticipant {
   reserved 4; // was group_addressing = 4;
 
   reserved 5; // was synchronizer = 5;
+
+  // protocol signing keys of the party (added in Canton 3.4); when present
+  // they replace the keys of the PartyToKeyMapping for external signing
+  optional SigningKeysWithThreshold party_signing_keys = 6;
 }
 
 message PartyToKeyMapping {

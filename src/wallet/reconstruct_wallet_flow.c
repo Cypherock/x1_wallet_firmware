@@ -291,18 +291,32 @@ static reconstruct_state_e reconstruct_wallet_handler(reconstruct_state_e state,
              wallet_shamir_data.share_encryption_data[0],
              PADDED_NONCE_SIZE + WALLET_MAC_SIZE);
 
+      // a card share that fails its tag check is treated like shares that do
+      // not rebuild the wallet
+      bool decrypted = true;
       if (WALLET_IS_PIN_SET(wallet.wallet_info)) {
-        decrypt_shares();
+        decrypted = decrypt_shares();
       }
 
-      recover_secret_from_shares(BLOCK_SIZE,
-                                 MINIMUM_NO_OF_SHARES,
-                                 wallet_shamir_data.mnemonic_shares,
-                                 wallet_shamir_data.share_x_coords,
-                                 secret_out);
+      bool recovered = decrypted && recover_secret_from_shares(
+                                        BLOCK_SIZE,
+                                        MINIMUM_NO_OF_SHARES,
+                                        wallet_shamir_data.mnemonic_shares,
+                                        wallet_shamir_data.share_x_coords,
+                                        secret_out);
 
       memzero(wallet_shamir_data.mnemonic_shares,
               sizeof(wallet_shamir_data.mnemonic_shares));
+      if (!recovered) {
+        mark_core_error_screen(
+            ui_text_wallet_verification_failed_in_reconstruction, false);
+        if (reject_cb) {
+          reject_cb(ERROR_COMMON_ERROR_CARD_ERROR_TAG,
+                    ERROR_CARD_ERROR_SW_RECORD_NOT_FOUND);
+        }
+        next_state = COMPLETED_WITH_ERRORS;
+        break;
+      }
       next_state = COMPLETED;
       break;
     }
@@ -472,8 +486,9 @@ bool reconstruct_sia_seed(const uint8_t *wallet_id,
   clear_wallet_data();
   mnemonic_clear();
 
-  const char *mnemonic =
-      reconstruct_wallet(wallet_id, PASSPHRASE_INPUT, reject_cb);
+  // the Sia seed comes from the mnemonic entropy alone, so a passphrase would
+  // not change the keys; don't ask for one
+  const char *mnemonic = reconstruct_wallet(wallet_id, PIN_INPUT, reject_cb);
 
   if (mnemonic == NULL || !mnemonic_check(mnemonic)) {
     mnemonic_clear();

@@ -48,6 +48,12 @@
   (CANTON_PARTY_HINT_STR_SIZE + CANTON_PARTY_ID_SEPARATOR_SIZE +               \
    CANTON_FINGERPRINT_STR_SIZE - 2) /*for null byte*/
 #define CANTON_PARTY_ID_STR_SIZE_MAX 256
+#define CANTON_CONTRACT_ID_STR_SIZE_MAX 256
+// a memo up to this many chars is shown in full; a longer one is shown as
+// its first CANTON_MEMO_DISPLAY_PREFIX chars followed by "... (+N chars)"
+#define CANTON_MEMO_DISPLAY_FULL_MAX 64
+#define CANTON_MEMO_DISPLAY_PREFIX 48
+#define CANTON_MEMO_DISPLAY_SIZE 96
 #define CANTON_INPUT_CONTRACT_HASH_SIZE 8 + SHA256_DIGEST_LENGTH
 #define ENCODED_TXN_LENGTH                                                     \
   ((4 + 1 + SHA256_DIGEST_LENGTH + SHA256_DIGEST_LENGTH))
@@ -76,6 +82,8 @@ typedef struct {
 typedef struct {
   int32_t node_id;
   uint8_t hash[SHA256_DIGEST_LENGTH];
+  /// set once the node is used as a child or a root; each node exactly once
+  bool referenced;
 } canton_txn_node_hash_t;
 
 typedef enum {
@@ -98,12 +106,18 @@ typedef struct {
   canton_transaction_type_t txn_type;
   char sender_party_id[CANTON_PARTY_ID_STR_SIZE_MAX];
   char receiver_party_id[CANTON_PARTY_ID_STR_SIZE_MAX];
-  char amount[30];
+  // a Numeric(38,10) needs up to 40 characters with sign and point
+  char amount[48];
   uint64_t start_time;
   uint64_t expiry_time;
   char owner_party_id[CANTON_PARTY_ID_STR_SIZE_MAX];
+  // provider of a transfer preapproval or operator of a merge delegation
+  char provider_party_id[CANTON_PARTY_ID_STR_SIZE_MAX];
   canton_instrument_t instrument;
-  // TODO: add more fields if/when required like memo, fee, etc.
+  // transfer memo as shown: in full up to CANTON_MEMO_DISPLAY_FULL_MAX chars,
+  // else its start and the count of hidden chars. Empty when there is none.
+  bool has_memo;
+  char memo_display[CANTON_MEMO_DISPLAY_SIZE];
 } canton_txn_display_info_t;
 
 typedef struct {
@@ -117,6 +131,15 @@ typedef struct {
   canton_txn_node_hash_t *txn_node_hashes;
   canton_txn_input_contract_hash_t *input_contract_hashes;
   canton_txn_display_info_t txn_display_info;
+  /// number of entries of txn_node_hashes filled so far
+  uint32_t txn_node_hashes_count;
+  /// recognized actions found in root nodes / input contracts
+  uint8_t root_action_count;
+  uint8_t input_contract_action_count;
+  /// contract exercised by the recognized root action
+  char root_action_contract_id[CANTON_CONTRACT_ID_STR_SIZE_MAX];
+  /// input contract that supplied transfer instruction details
+  char input_contract_action_contract_id[CANTON_CONTRACT_ID_STR_SIZE_MAX];
 } canton_unsigned_txn;
 
 typedef struct {

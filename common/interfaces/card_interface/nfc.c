@@ -83,17 +83,6 @@ static uint8_t nfc_device_key_id[4];
 static bool nfc_secure_comm = true;
 static uint8_t request_chain_pkt[] = {0x00, 0xCF, 0x00, 0x00};
 
-/**
- * @brief Check if any error is received from NFC.
- *
- * @param err_code Error code with err macro.
- */
-void my_error_check(ret_code_t err_code) {
-  // Some kind of error handler which can be defined globally
-  if (err_code != STM_SUCCESS) {
-  }
-}
-
 ret_code_t nfc_init() {
   // Init PN532. Call this at start of program
   return adafruit_pn532_init(false);
@@ -207,7 +196,7 @@ ISO7816 nfc_select_applet(uint8_t expected_family_id[],
   if (err_code != STM_SUCCESS) {
     return err_code;
   } else {
-    uint8_t actual_family_id[FAMILY_ID_SIZE + 2], card_number;
+    uint8_t actual_family_id[FAMILY_ID_SIZE + 2], card_number = 0;
 
     status_word = extract_card_detail_from_apdu(recv_apdu,
                                                 recv_len,
@@ -222,6 +211,9 @@ ISO7816 nfc_select_applet(uint8_t expected_family_id[],
       bool first_time = true;
       if (_version[0] == 0x01)
         return SW_INCOMPATIBLE_APPLET;
+      // the card number picks a bit of the 4-card mask below
+      if (card_number < 1 || card_number > 4)
+        return SW_CONDITIONS_NOT_SATISFIED;
       if (version)
         memcpy(version, _version, CARD_VERSION_SIZE);
 
@@ -256,7 +248,9 @@ ISO7816 nfc_select_applet(uint8_t expected_family_id[],
   return 0;
 }
 
-ISO7816 nfc_pair(uint8_t *data_inOut, uint8_t *length_inOut) {
+ISO7816 nfc_pair(uint8_t *data_inOut,
+                 uint8_t *length_inOut,
+                 const uint8_t data_inOut_size) {
   ASSERT(data_inOut != NULL);
   ASSERT(length_inOut != NULL);
 
@@ -275,14 +269,20 @@ ISO7816 nfc_pair(uint8_t *data_inOut, uint8_t *length_inOut) {
   memset(send_apdu, 0, sizeof(send_apdu));
   if (err_code != STM_SUCCESS) {
     return err_code;
+  } else if (recv_len < 2) {
+    status_word = SW_OUT_OF_BOUNDARY;
   } else {
     status_word = (recv_apdu[recv_len - 2] << 8);
     status_word += recv_apdu[recv_len - 1];
 
     if (status_word == SW_NO_ERROR) {
-      // Extracting Data from APDU
-      *length_inOut = recv_len;
-      memcpy(data_inOut, recv_apdu, recv_len);
+      if (recv_len > data_inOut_size) {
+        status_word = SW_OUT_OF_BOUNDARY;
+      } else {
+        // Extracting Data from APDU
+        *length_inOut = recv_len;
+        memcpy(data_inOut, recv_apdu, recv_len);
+      }
     }
   }
 
@@ -337,8 +337,9 @@ ISO7816 nfc_list_all_wallet(wallet_list_t *wallet_list) {
     status_word = (recv_apdu[recv_len - 2] * 256);
     status_word += recv_apdu[recv_len - 1];
 
-    if (status_word == SW_NO_ERROR) {
-      apdu_extract_wallet_list(wallet_list, recv_apdu, recv_len);
+    if (status_word == SW_NO_ERROR &&
+        !apdu_extract_wallet_list(wallet_list, recv_apdu, recv_len)) {
+      status_word = SW_OUT_OF_BOUNDARY;
     }
     return status_word;
   }
@@ -382,10 +383,15 @@ ISO7816 nfc_add_wallet(const struct Wallet *wallet) {
   LOG_SWV("Add wallet in %lums\n", uwTick - system_clock);
 
   if (err_code != STM_SUCCESS) {
+    // the buffer may hold the plaintext request or a partial response
+    memzero(send_apdu, sizeof(send_apdu));
     return err_code;
   } else {
-    if (recv_len != ADD_WALLET_EXPECTED_LENGTH)
-      my_error_check(STM_ERROR_INVALID_LENGTH);
+    // the card answers with a bare status word
+    if (recv_len != ADD_WALLET_EXPECTED_LENGTH) {
+      memzero(recv_apdu, sizeof(send_apdu));
+      return STM_ERROR_INVALID_LENGTH;
+    }
     status_word = (recv_apdu[recv_len - 2] * 256);
     status_word += recv_apdu[recv_len - 1];
   }
@@ -412,18 +418,25 @@ ISO7816 nfc_retrieve_wallet(struct Wallet *wallet) {
   LOG_SWV("Retrieve wallet in %lums\n", uwTick - system_clock);
 
   if (err_code != STM_SUCCESS) {
+    // the buffer may hold the plaintext request or a partial response
+    memzero(send_apdu, sizeof(send_apdu));
     return err_code;
   } else {
     status_word = (recv_apdu[recv_len - 2] * 256);
     status_word += recv_apdu[recv_len - 1];
 
     if (status_word == SW_NO_ERROR) {
-      // Extract data from APDU and add it to struct Wallet
-      extract_from_apdu(wallet, recv_apdu, recv_len);
-      Card_Data_errors_t status = validate_wallet(wallet);
-      if (status != VALID_DATA) {
-        LOG_CRITICAL("edat", status);
+      // Extract data from APDU (without the status word) into struct Wallet
+      if (recv_len <= 2 ||
+          !extract_from_apdu(wallet, recv_apdu, recv_len - 2)) {
+        LOG_CRITICAL("edat parse");
         status_word = 0;
+      } else {
+        Card_Data_errors_t status = validate_wallet(wallet);
+        if (status != VALID_DATA) {
+          LOG_CRITICAL("edat", status);
+          status_word = 0;
+        }
       }
     }
   }
@@ -448,10 +461,15 @@ ISO7816 nfc_delete_wallet(const struct Wallet *wallet) {
   LOG_SWV("Delete wallet in %lums\n", uwTick - system_clock);
 
   if (err_code != STM_SUCCESS) {
+    // the buffer may hold the plaintext request or a partial response
+    memzero(send_apdu, sizeof(send_apdu));
     return err_code;
   } else {
-    if (recv_len != DELETE_WALLET_EXPECTED_LENGTH)
-      my_error_check(STM_ERROR_INVALID_LENGTH);
+    // the card answers with a bare status word
+    if (recv_len != DELETE_WALLET_EXPECTED_LENGTH) {
+      memzero(recv_apdu, sizeof(send_apdu));
+      return STM_ERROR_INVALID_LENGTH;
+    }
     status_word = (recv_apdu[recv_len - 2] * 256);
     status_word += recv_apdu[recv_len - 1];
   }
@@ -477,6 +495,8 @@ ISO7816 nfc_ecdsa(uint8_t data_inOut[ECDSA_SIGNATURE_SIZE],
   LOG_SWV("ECDSA in %lums\n", uwTick - system_clock);
 
   if (err_code != STM_SUCCESS) {
+    // the buffer may hold the plaintext request or a partial response
+    memzero(send_apdu, sizeof(send_apdu));
     return err_code;
   }
 
@@ -484,7 +504,8 @@ ISO7816 nfc_ecdsa(uint8_t data_inOut[ECDSA_SIGNATURE_SIZE],
   status_word += recv_apdu[recv_len - 1];
 
   if (status_word == SW_NO_ERROR) {
-    if (recv_len != ECDSA_EXPECTED_LENGTH) {
+    if (recv_len != ECDSA_EXPECTED_LENGTH ||
+        recv_apdu[1] != ECDSA_SIGNATURE_SIZE) {
       status_word = CARD_SIGNATURE_INCORRECT_LEN;
       LOG_ERROR("Card error: %04x", status_word);
     } else {
@@ -518,6 +539,8 @@ ISO7816 nfc_verify_challenge(const uint8_t name[NAME_SIZE],
   LOG_SWV("Verify challenge in %lums\n", uwTick - system_clock);
 
   if (err_code != STM_SUCCESS) {
+    // the buffer may hold the plaintext request or a partial response
+    memzero(send_apdu, sizeof(send_apdu));
     return err_code;
   } else {
     status_word = (recv_apdu[recv_len - 2] * 256);
@@ -548,13 +571,17 @@ ISO7816 nfc_get_challenge(const uint8_t name[NAME_SIZE],
   LOG_SWV("Get challenge in %lums\n", uwTick - system_clock);
 
   if (err_code != STM_SUCCESS) {
+    // the buffer may hold the plaintext request or a partial response
+    memzero(send_apdu, sizeof(send_apdu));
     return err_code;
   } else {
     status_word = (recv_apdu[recv_len - 2] * 256);
     status_word += recv_apdu[recv_len - 1];
 
-    if (status_word == SW_NO_ERROR) {
-      extract_apdu_get_challenge(target, random_number, recv_apdu, recv_len);
+    if (status_word == SW_NO_ERROR &&
+        !extract_apdu_get_challenge(
+            target, random_number, recv_apdu, recv_len)) {
+      status_word = SW_OUT_OF_BOUNDARY;
     }
   }
 
@@ -566,7 +593,8 @@ ISO7816 nfc_encrypt_data(const uint8_t name[NAME_SIZE],
                          const uint8_t *plain_data,
                          const uint16_t plain_data_size,
                          uint8_t *encrypted_data,
-                         uint16_t *encrypted_data_size) {
+                         uint16_t *encrypted_data_size,
+                         const uint16_t encrypted_data_capacity) {
   ASSERT(name != NULL);
   ASSERT(plain_data != NULL);
   ASSERT(plain_data_size != 0);
@@ -588,26 +616,33 @@ ISO7816 nfc_encrypt_data(const uint8_t name[NAME_SIZE],
   ret_code_t err_code =
       nfc_exchange_apdu(send_apdu, send_len, recv_apdu, &recv_len);
 
-  uint8_t tmp[236];
-  memcpy(tmp, recv_apdu, 236);
   LOG_SWV("Encrypt data in %lums\n", uwTick - system_clock);
 
   if (err_code != STM_SUCCESS) {
+    // the buffer may hold the plaintext request or a partial response
+    memzero(send_apdu, sizeof(send_apdu));
     return err_code;
   } else {
     status_word = (recv_apdu[recv_len - 2] * 256);
     status_word += recv_apdu[recv_len - 1];
 
     if (status_word == SW_NO_ERROR) {
-      // Extracting Data from APDU
-      *encrypted_data_size = recv_len - 5;
-      memcpy(encrypted_data, recv_apdu + 3, recv_len - 5);
+      if (recv_len < 5 || recv_len - 5 > encrypted_data_capacity) {
+        status_word = SW_OUT_OF_BOUNDARY;
+      } else {
+        // Extracting Data from APDU
+        *encrypted_data_size = recv_len - 5;
+        memcpy(encrypted_data, recv_apdu + 3, recv_len - 5);
+      }
     }
   }
   memzero(recv_apdu, sizeof(send_apdu));
   return status_word;
 #else
   // TODO: Standardize simulator/test wallet info
+  if (1 + plain_data_size > encrypted_data_capacity) {
+    return SW_OUT_OF_BOUNDARY;
+  }
   memcpy(name, "DEV002", 6);
   memcpy(encrypted_data, name, 1);
   memcpy(encrypted_data + 1, plain_data, plain_data_size);
@@ -619,6 +654,7 @@ ISO7816 nfc_encrypt_data(const uint8_t name[NAME_SIZE],
 ISO7816 nfc_decrypt_data(const uint8_t name[NAME_SIZE],
                          uint8_t *plain_data,
                          uint16_t *plain_data_size,
+                         const uint16_t plain_data_capacity,
                          const uint8_t *encrypted_data,
                          const uint16_t encrypted_data_size) {
   ASSERT(name != NULL);
@@ -641,19 +677,23 @@ ISO7816 nfc_decrypt_data(const uint8_t name[NAME_SIZE],
   ret_code_t err_code =
       nfc_exchange_apdu(send_apdu, send_len, recv_apdu, &recv_len);
 
-  uint8_t tmp[236];
-  memcpy(tmp, recv_apdu, 236);
   LOG_SWV("Decrypt data in %lums\n", uwTick - system_clock);
   if (err_code != STM_SUCCESS) {
+    // the buffer may hold the plaintext request or a partial response
+    memzero(send_apdu, sizeof(send_apdu));
     return err_code;
   } else {
     status_word = (recv_apdu[recv_len - 2] * 256);
     status_word += recv_apdu[recv_len - 1];
 
     if (status_word == SW_NO_ERROR) {
-      // Extracting Data from APDU
-      *plain_data_size = recv_len - 5;
-      memcpy(plain_data, recv_apdu + 3, recv_len - 5);
+      if (recv_len < 5 || recv_len - 5 > plain_data_capacity) {
+        status_word = SW_OUT_OF_BOUNDARY;
+      } else {
+        // Extracting Data from APDU
+        *plain_data_size = recv_len - 5;
+        memcpy(plain_data, recv_apdu + 3, recv_len - 5);
+      }
     }
   }
 
@@ -683,7 +723,9 @@ ret_code_t nfc_exchange_apdu(uint8_t *send_apdu,
 
   memcpy(header, send_apdu, OFFSET_CDATA);
   if (nfc_secure_comm) {
-    if (send_apdu[OFFSET_LC] > 0) {
+    // decide from the real data length: Lc is one byte and wraps to 0 for a
+    // 256-byte body, which would send the data in plaintext
+    if (send_len > OFFSET_CDATA) {
       send_len -= OFFSET_CDATA;
       if ((err_code = apdu_encrypt_data(send_apdu + OFFSET_CDATA, &send_len)) !=
           STM_SUCCESS)

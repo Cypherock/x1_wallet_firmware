@@ -55,14 +55,23 @@ const cy_app_desc_t *get_exchange_app_desc();
  * queue.
  *
  * It compares the provided data with the data at the front of the queue. If
- * they match, it removes the data from the queue. If they do not match, it
- * triggers a reset. Does nothing if no data is present.
+ * they match, the data stays queued until exchange_app_complete_caq is called
+ * at the end of the flow. If they do not match, it triggers a reset. Does
+ * nothing if no data is present.
  *
  * @param data The data to validate against the queue.
- * @return true If the validation is successful and data is popped.
- * @return false If the validation fails.
+ * @return true If the data matches the front of the queue.
+ * @return false If the queue is empty.
  */
 bool exchange_app_validate_caq(caq_node_data_t data);
+
+/**
+ * @brief Removes the swap step matched by the last exchange_app_validate_caq
+ * call from the composable app queue. Call it only when the step's flow has
+ * completed. A receive step is removed only if its address was signed. Does
+ * nothing if the last validation did not match.
+ */
+void exchange_app_complete_caq(void);
 
 /**
  * @brief Validates a stored signature against a server public key.
