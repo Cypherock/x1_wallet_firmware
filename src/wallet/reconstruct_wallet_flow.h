@@ -104,6 +104,9 @@ bool reconstruct_sia_seed(const uint8_t *wallet_id,
  * @details The secret comes from the mnemonic entropy (without the checksum
  * bits) and the wallet passphrase through PBKDF2-HMAC-SHA512, as Yoroi, Eternl,
  * Lace and Daedalus do. It is not derived from the BIP39 seed.
+ * See https://github.com/cardano-foundation/CIPs/blob/master/CIP-0003/Icarus.md
+ * The checksum byte of 24 word mnemonics is dropped, which is the fixed
+ * "Icarus" and not the "Icarus-Trezor" variant described there.
  *
  * @param[in] wallet_id Unique identifier for the wallet (32 bytes)
  * @param[out] secret_out Buffer for the 96 byte root secret

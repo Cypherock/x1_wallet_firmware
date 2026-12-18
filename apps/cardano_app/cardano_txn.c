@@ -478,7 +478,10 @@ static bool fetch_valid_transaction(cardano_query_t *query) {
     return false;
   }
 
-  /* the transaction id, which is what gets signed */
+  /* the transaction id, blake2b-256 of the body, which is what gets signed
+   * (transaction_id = hash32):
+   * https://github.com/IntersectMBO/cardano-ledger/blob/9ef91412eec246062fa811513bc7e3f5d472c0fb/eras/conway/impl/cddl/data/conway.cddl#L134
+   */
   blake2b(cardano_txn_context->transaction,
           total_txn_size,
           cardano_txn_context->transaction_hash,
@@ -524,7 +527,9 @@ static bool verify_change_output(const uint8_t *secret) {
   const cardano_output *output =
       &cardano_txn_context->parsed_txn.outputs[change->output_index];
 
-  /* the stake key of the same account: m/1852'/1815'/account'/2/0 */
+  /* the stake key of the same account, m/1852'/1815'/account'/2/0, makes the
+   * change a base address of the account (CIP-1852 roles, CIP-19 type 0):
+   * https://cips.cardano.org/cip/CIP-1852 */
   uint32_t stake_path[CARDANO_IMPLICIT_ACCOUNT_DEPTH] = {0};
   memcpy(stake_path, change->path, sizeof(stake_path));
   stake_path[CARDANO_CHANGE_INDEX_POS] = CARDANO_CHANGE_INDEX_STAKE;
@@ -650,7 +655,10 @@ static bool sign_txn(const uint8_t *secret) {
       return false;
     }
 
-    /* sign */
+    /* sign: each signature becomes a vkeywitness [vkey, signature] of the
+     * transaction id:
+     * https://github.com/IntersectMBO/cardano-ledger/blob/9ef91412eec246062fa811513bc7e3f5d472c0fb/eras/conway/impl/cddl/data/conway.cddl#L773
+     */
     ed25519_sign_ext(cardano_txn_context->transaction_hash,
                      CARDANO_HASHED_TXN_SIZE,
                      hdnode.private_key,

@@ -28,10 +28,13 @@
 #define TXN_BODY_FEE 2
 #define TXN_BODY_TTL 3
 
-/* inputs are a set (tag 258) since Conway, a plain array before */
+/* inputs are a set (tag 258) since Conway, a plain array before:
+ * https://github.com/IntersectMBO/cardano-ledger/blob/9ef91412eec246062fa811513bc7e3f5d472c0fb/eras/conway/impl/cddl/data/conway.cddl#L130
+ */
 #define CBOR_SET_TAG 258
 
-/* address header: high nibble type, low nibble network */
+/* address header: high nibble type, low nibble network, see the header
+ * types table of CIP-19: https://cips.cardano.org/cip/CIP-0019 */
 #define ADDR_TYPE_BASE_MAX 3
 #define ADDR_TYPE_ENTERPRISE_KEY 6
 #define ADDR_TYPE_ENTERPRISE_SCRIPT 7
@@ -111,8 +114,11 @@ static bool parse_outputs(const cbor_item_t *value, cardano_parsed_info *out) {
     const cbor_item_t *output = outputs[index];
     cardano_output *parsed = &out->outputs[index];
 
-    /* legacy [address, lovelace] form only: map form outputs and native
-     * tokens ([lovelace, assets] as the value) are not shown by the device */
+    /* legacy [address, lovelace] form only (alonzo_transaction_output without
+     * a datum hash): map form outputs and native tokens ([lovelace, assets] as
+     * the value) are not shown by the device.
+     * https://github.com/IntersectMBO/cardano-ledger/blob/9ef91412eec246062fa811513bc7e3f5d472c0fb/eras/conway/impl/cddl/data/conway.cddl#L138-L140
+     */
     if (!cbor_isa_array(output) || 2 != cbor_array_size(output)) {
       return false;
     }

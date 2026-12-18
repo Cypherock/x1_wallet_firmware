@@ -129,6 +129,11 @@ static bool validate_request(
 
 /**
  * @brief Derives the account xpub (public key and chain code) of every path
+ * @details The account level of CIP-1852
+ * (https://cips.cardano.org/cip/CIP-1852). Its 64 bytes are what CIP-5 encodes
+ * as acct_xvk (https://cips.cardano.org/cip/CIP-0005), from which the host
+ * derives the non-hardened children with BIP32-Ed25519
+ * (https://input-output-hk.github.io/adrestia/static/Ed25519_BIP.pdf).
  *
  * @param paths The account derivation paths
  * @param secret The root secret of the wallet for the requested scheme
