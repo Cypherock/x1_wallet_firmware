@@ -362,12 +362,13 @@ STATIC bool fetch_valid_transaction(evm_query_t *query) {
 STATIC bool get_user_verification() {
   bool status = false;
   // in a swap, only a transfer has a recipient that is checked against the
-  // server-signed address; any other call could send the funds elsewhere
+  // server-signed address; any other call could send the funds elsewhere.
+  // A native or known token transfer is checked in evm_verify_transfer, and
+  // a transfer of any other token is checked here before it is shown.
   if (txn_context->use_signature_verification &&
       EVM_TXN_NO_DATA != txn_context->txn_type &&
-      EVM_TXN_TOKEN_TRANSFER_FUNC != txn_context->txn_type) {
-    evm_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                   ERROR_DATA_FLOW_INVALID_DATA);
+      EVM_TXN_TOKEN_TRANSFER_FUNC != txn_context->txn_type &&
+      !evm_verify_swap_token_recipient(txn_context)) {
     return status;
   }
 

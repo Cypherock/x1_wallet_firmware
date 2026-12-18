@@ -175,6 +175,30 @@ bool evm_verify_transfer(const evm_txn_context_t *txn_context) {
   return true;
 }
 
+bool evm_verify_swap_token_recipient(const evm_txn_context_t *txn_context) {
+  const evm_unsigned_txn *utxn = &txn_context->transaction_info;
+  // transfer(address,uint256): selector, then the recipient and amount words;
+  // the recipient word holds a 20-byte address after 12 zero bytes
+  const uint8_t *recipient_word = utxn->data + EVM_FUNC_SIGNATURE_LENGTH;
+  if (EVM_TXN_KNOWN_FUNC_SIG != txn_context->txn_type ||
+      (EVM_FUNC_SIGNATURE_LENGTH + 2 * EVM_FUNC_PARAM_BLOCK_LENGTH) !=
+          utxn->data_size ||
+      EVM_transfer_TAG != U32_READ_BE_ARRAY(utxn->data) ||
+      !is_zero(utxn->value, utxn->value_size[0]) ||
+      !is_zero(recipient_word, EVM_FUNC_PARAM_BLOCK_LENGTH - 20)) {
+    evm_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                   ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+
+  char address[43] = "0x";
+  ethereum_address_checksum(recipient_word + EVM_FUNC_PARAM_BLOCK_LENGTH - 20,
+                            &address[2],
+                            false,
+                            g_evm_app->chain_id);
+  return exchange_validate_stored_signature(address, sizeof(address));
+}
+
 bool evm_verify_clear_signing(const evm_txn_context_t *txn_context) {
   char address[43] = "0x";
   const uint8_t *to_address = NULL;
