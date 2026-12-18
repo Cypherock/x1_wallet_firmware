@@ -375,6 +375,7 @@ target_compile_options(${EXECUTABLE} PRIVATE
     -mfloat-abi=hard
     -fdata-sections 
     -ffunction-sections
+    -fstack-protector-strong
     -Wall 
     -Wno-format-truncation 
     -Wno-unused-but-set-variable 
