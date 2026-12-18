@@ -1,0 +1,4 @@
+# Options for file common/cypherock-common/proto/zcash/get_public_key.proto
+zcash.GetPublicKeyIntiateRequest.wallet_id type:FT_STATIC max_size:32 fixed_length:true
+zcash.GetPublicKeyIntiateRequest.derivation_path type:FT_STATIC max_count:5 fixed_length:true
+zcash.GetPublicKeyResultResponse.public_key type:FT_STATIC max_size:65 fixed_length:true

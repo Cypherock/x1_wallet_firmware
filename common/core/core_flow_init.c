@@ -98,6 +98,7 @@
 #include "stellar_main.h"
 #include "tron_main.h"
 #include "xrp_main.h"
+#include "zcash_main.h"
 #endif    // BTC_ONLY_BUILD
 
 /*****************************************************************************
@@ -209,5 +210,6 @@ void core_init_app_registry() {
   registry_add_app(get_canton_app_desc());
   registry_add_app(get_hyperliquid_app_desc());
   registry_add_app(get_base_app_desc());
+  registry_add_app(get_zcash_app_desc());
 #endif
 }

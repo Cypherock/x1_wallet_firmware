@@ -67,6 +67,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
         apps/stellar_app
         apps/sia_app
         apps/canton_app
+        apps/zcash_app
 
         src/
         src/menu
@@ -176,6 +177,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
         $<$<BOOL:UNIT_TESTS_SWITCH>:${PROJECT_SOURCE_DIR}/tests/apps/icp_app>
         $<$<BOOL:UNIT_TESTS_SWITCH>:${PROJECT_SOURCE_DIR}/tests/apps/stellar_app>
         $<$<BOOL:UNIT_TESTS_SWITCH>:${PROJECT_SOURCE_DIR}/tests/apps/sia_app>
+        $<$<BOOL:UNIT_TESTS_SWITCH>:${PROJECT_SOURCE_DIR}/tests/apps/zcash_app>
         )
 
 IF(UNIT_TESTS_SWITCH)
