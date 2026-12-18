@@ -353,6 +353,8 @@ static bool fetch_valid_input(icp_query_t *query) {
 
   const icp_sign_txn_data_t *txn_data = &query->sign_txn.txn_data;
   if (txn_data->has_icp_transfer_req == false) {
+    icp_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                   ERROR_DATA_FLOW_INVALID_DATA);
     return false;
   }
 
@@ -360,6 +362,8 @@ static bool fetch_valid_input(icp_query_t *query) {
 
   // Verify request_type = "call"
   if (memcmp(icp_txn_context->icp_transfer_req->request_type, "call", 4) != 0) {
+    icp_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                   ERROR_DATA_FLOW_INVALID_DATA);
     return false;
   }
 
@@ -376,6 +380,8 @@ static bool fetch_valid_input(icp_query_t *query) {
                   ICP_TOKEN_TRANSFER_METHOD,
                   req->method_name.size);
   if (!is_coin_transfer && !is_token_transfer) {
+    icp_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                   ERROR_DATA_FLOW_INVALID_DATA);
     return false;
   }
 
@@ -385,6 +391,8 @@ static bool fetch_valid_input(icp_query_t *query) {
        0 != memcmp(req->canister_id.bytes,
                    icp_ledger_canister_id,
                    sizeof(icp_ledger_canister_id)))) {
+    icp_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                   ERROR_DATA_FLOW_INVALID_DATA);
     return false;
   }
 
@@ -397,12 +405,14 @@ static bool fetch_valid_input(icp_query_t *query) {
     icp_txn_context->raw_icp_token_transfer_txn =
         (icp_token_transfer_t *)calloc(1, sizeof(icp_token_transfer_t));
     if (NULL == icp_txn_context->raw_icp_token_transfer_txn) {
+      icp_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
       return false;
     }
   } else {
     icp_txn_context->raw_icp_coin_transfer_txn =
         (icp_coin_transfer_t *)calloc(1, sizeof(icp_coin_transfer_t));
     if (NULL == icp_txn_context->raw_icp_coin_transfer_txn) {
+      icp_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
       return false;
     }
   }
