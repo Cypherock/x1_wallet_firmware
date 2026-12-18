@@ -73,6 +73,7 @@
 #include "inheritance/encrypt_data_with_pin.pb.h"
 #include "inheritance_api.h"
 #include "inheritance_context.h"
+#include "inheritance_message.h"
 #include "inheritance_priv.h"
 #include "logger.h"
 #include "pb.h"
@@ -614,31 +615,45 @@ static bool serialize_message_data(void) {
   }
   pb_size_t index = 0;
   uint16_t written_length = 0;
+  // each message carries a hash of itself (see inheritance_message_build), so
+  // chunks or blocks of other messages, like the PIN, can not be spliced in
   for (index = 0; index < encryption_context->plain_data.data_count; index++) {
     uint16_t length = encryption_context->plain_data.data[index].message.size;
-    if (length > (PLAIN_DATA_SIZE - 3)) {
-      length = PLAIN_DATA_SIZE - 3;
+    if (length > INHERITANCE_MESSAGE_DATA_MAX) {
+      length = INHERITANCE_MESSAGE_DATA_MAX;
     }
     written_length = 0;
-    inheritance_fill_tlv(
-        encryption_context->data[index].plain_data,
-        &written_length,
-        INHERITANCE_DEFAULT_MESSAGE,
-        length,
-        encryption_context->plain_data.data[index].message.bytes);
+    if (!inheritance_message_build(
+            INHERITANCE_DEFAULT_MESSAGE,
+            encryption_context->plain_data.data[index].message.bytes,
+            length,
+            encryption_context->data[index].plain_data,
+            sizeof(encryption_context->data[index].plain_data),
+            &written_length)) {
+      memzero(encryption_context->pin_value,
+              sizeof(encryption_context->pin_value));
+      SET_ERROR_TYPE(ENCRYPTION_INVALID_REQUEST_ERROR);
+      return false;
+    }
     encryption_context->data[index].plain_data_size = written_length;
   }
   written_length = 0;
-  inheritance_fill_tlv(encryption_context->data[index].plain_data,
-                       &written_length,
-                       INHERITANCE_ONLY_SHOW_ON_DEVICE,
-                       MAX_PIN_SIZE,
-                       encryption_context->pin_value);
+  bool pin_built = inheritance_message_build(
+      INHERITANCE_ONLY_SHOW_ON_DEVICE,
+      encryption_context->pin_value,
+      MAX_PIN_SIZE,
+      encryption_context->data[index].plain_data,
+      sizeof(encryption_context->data[index].plain_data),
+      &written_length);
+  memzero(encryption_context->pin_value, sizeof(encryption_context->pin_value));
+  if (!pin_built) {
+    SET_ERROR_TYPE(ENCRYPTION_INVALID_REQUEST_ERROR);
+    return false;
+  }
   encryption_context->data[index].plain_data_size = written_length;
 
   encryption_context->data_count =
       encryption_context->plain_data.data_count + 1;
-  memzero(encryption_context->pin_value, sizeof(encryption_context->pin_value));
   return true;
 }
 

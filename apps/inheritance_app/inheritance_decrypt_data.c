@@ -72,6 +72,7 @@
 #include "inheritance/decrypt_data_with_pin.pb.h"
 #include "inheritance_api.h"
 #include "inheritance_context.h"
+#include "inheritance_message.h"
 #include "inheritance_priv.h"
 #include "memzero.h"
 #include "pb.h"
@@ -680,14 +681,14 @@ static bool show_data(void) {
 
   for (uint8_t i = 0; i < decryption_context->data_count; i++) {
     const secure_data_t *data = &decryption_context->data[i];
-    // tag (1 byte) + length (2 bytes) + value, as decrypted by the card
-    if (data->plain_data_size < 3) {
-      SET_ERROR_TYPE(DECRYPTION_INVALID_DATA_ERROR);
-      return false;
-    }
-    uint8_t tag = data->plain_data[0];
-    uint16_t length = U16_READ_BE_ARRAY(data->plain_data + 1);
-    if (length > data->plain_data_size - 3) {
+    // the card decrypts without authentication: only a message that parses
+    // as one whole message (see inheritance_message_parse) is used, so the
+    // PIN can not reach the host spliced into another message
+    uint8_t tag = 0;
+    const uint8_t *value = NULL;
+    uint16_t length = 0;
+    if (!inheritance_message_parse(
+            data->plain_data, data->plain_data_size, &tag, &value, &length)) {
       SET_ERROR_TYPE(DECRYPTION_INVALID_DATA_ERROR);
       return false;
     }
@@ -698,7 +699,7 @@ static bool show_data(void) {
         SET_ERROR_TYPE(DECRYPTION_INVALID_DATA_ERROR);
         return false;
       }
-      memcpy(pin, data->plain_data + 3, length);
+      memcpy(pin, value, length);
       char msg[100] = {0};
       snprintf(msg,
                sizeof(msg),
@@ -716,7 +717,7 @@ static bool show_data(void) {
         return false;
       }
       decrypted_data->message.size = length;
-      memcpy(decrypted_data->message.bytes, data->plain_data + 3, length);
+      memcpy(decrypted_data->message.bytes, value, length);
       decryption_context->response_payload.decrypted_data_count =
           ++response_count;
     }
