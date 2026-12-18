@@ -162,14 +162,14 @@ static bool get_user_consent(pb_size_t which_request, const char *wallet_name)
  * request-response pair All the errors/invalid cases are conveyed to the host
  * as unknown_error = 1 because we expect the data validation was success.
  *
- * @param seed Reference to the wallet seed generated
+ * @param secret Cardano root secret of the wallet
  * @param path Derivation path of the node to be derived
  * @param path_length Expected length of the provided derivation path
  * @param public_key Storage location for raw uncompressed public key
  *
  * @retval false If derivation failed
  */
-static bool get_public_key(const uint8_t *seed,
+static bool get_public_key(const uint8_t *secret,
 
                            const uint32_t *path,
                            uint32_t path_length,
@@ -187,7 +187,7 @@ static bool get_public_key(const uint8_t *seed,
  *
  * @param[in] path Reference to the list of
  * cardano_get_public_keys_derivation_path_t
- * @param[in] seed Reference to a const array containing the seed
+ * @param[in] secret Cardano root secret of the wallet
  * @param[out] out_payment_public_key_list Reference to the location to store
  * all the public keys to be derived from payment derivation
  * @param[out] out_stake_public_key_list Reference to the location to store all
@@ -200,7 +200,7 @@ static bool get_public_key(const uint8_t *seed,
  */
 static bool fill_public_keys(
     const cardano_get_public_keys_derivation_path_t *path,
-    const uint8_t *seed,
+    const uint8_t *secret,
     uint8_t out_public_key_list[][CARDANO_PUBLIC_KEY_SIZE],
     uint8_t out_stake_public_key_list[][CARDANO_PUBLIC_KEY_SIZE],
     pb_size_t count) __attribute__((warn_unused_result));
@@ -264,8 +264,14 @@ static bool validate_request(
     status = false;
   }
 
+  if (status && !cardano_derivation_scheme_guard(req->derivation_scheme)) {
+    cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                       ERROR_DATA_FLOW_INVALID_DATA);
+    status = false;
+  }
+
   const cardano_get_public_keys_derivation_path_t *path = NULL;
-  for (pb_size_t index = 0; index < count; index++) {
+  for (pb_size_t index = 0; status && index < count; index++) {
     path = &req->derivation_paths[index];
     if (!cardano_derivation_path_guard(path->path, path->path_count)) {
       cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
@@ -298,12 +304,12 @@ static bool get_user_consent(const pb_size_t which_request,
   return core_scroll_page(NULL, msg, cardano_send_error);
 }
 
-static bool get_public_key(const uint8_t *seed,
+static bool get_public_key(const uint8_t *secret,
                            const uint32_t *path,
                            uint32_t path_length,
                            uint8_t public_key[CARDANO_PUBLIC_KEY_SIZE]) {
   HDNode node = {0};
-  if (!derive_hdnode_from_path_cardano(path, path_length, seed, &node)) {
+  if (!derive_hdnode_from_path_cardano(path, path_length, secret, &node)) {
     /* unknown error */
     cardano_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
     memzero(&node, sizeof(HDNode));
@@ -322,7 +328,7 @@ static bool get_public_key(const uint8_t *seed,
 
 static bool fill_public_keys(
     const cardano_get_public_keys_derivation_path_t *path,
-    const uint8_t *seed,
+    const uint8_t *secret,
     uint8_t out_payment_public_key_list[][CARDANO_PUBLIC_KEY_SIZE],
     uint8_t out_stake_public_key_list[][CARDANO_PUBLIC_KEY_SIZE],
     pb_size_t count) {
@@ -333,33 +339,30 @@ static bool fill_public_keys(
     const cardano_get_public_keys_derivation_path_t *current_payment =
         &path[index];
 
-    /* we need to compute this just once */
-    if (0 == index) {
-      stake_derv_from_payment(current_payment, &current_stake);
-    }
-
     /* fill payment derivation public key */
-    if (!get_public_key(seed,
+    if (!get_public_key(secret,
                         current_payment->path,
                         current_payment->path_count,
                         out_payment_public_key_list[index])) {
       return false;
     }
 
-    /* compute stake only for first derivation path */
-    if (0 == index) {
-      /* fill stake derivation public key */
-      if (!get_public_key(seed,
-                          current_stake.path,
-                          current_stake.path_count,
-                          out_stake_public_key_list[0])) {
-        return false;
-      }
-    } else {
-      /* we can simply copy for the rest of the stake address */
+    /* the stake key belongs to the account, reuse it while the account
+     * stays the same */
+    if (0 < index && path[index - 1].path[CARDANO_ACCOUNT_INDEX_POS] ==
+                         current_payment->path[CARDANO_ACCOUNT_INDEX_POS]) {
       memcpy(out_stake_public_key_list[index],
-             out_stake_public_key_list[0],
+             out_stake_public_key_list[index - 1],
              CARDANO_PUBLIC_KEY_SIZE);
+      continue;
+    }
+
+    stake_derv_from_payment(current_payment, &current_stake);
+    if (!get_public_key(secret,
+                        current_stake.path,
+                        current_stake.path_count,
+                        out_stake_public_key_list[index])) {
+      return false;
     }
   }
   return true;
@@ -446,10 +449,10 @@ void cardano_get_pub_keys(cardano_query_t *query) {
 
   set_app_flow_status(CARDANO_GET_PUBLIC_KEYS_STATUS_CONFIRM);
 
-  /* reconstruct seed */
-  uint8_t seed[64] = {0};
-  if (!reconstruct_seed(init_req->wallet_id, seed, cardano_send_error)) {
-    memzero(seed, sizeof(seed));
+  /* reconstruct the root secret for the requested scheme */
+  uint8_t secret[CARDANO_SECRET_LENGTH] = {0};
+  if (!cardano_reconstruct_secret(
+          init_req->wallet_id, init_req->derivation_scheme, secret)) {
     return;
   }
 
@@ -468,13 +471,13 @@ void cardano_get_pub_keys(cardano_query_t *query) {
 
   /* fill public keys both payment derivation and stake derivation */
   bool result = fill_public_keys(init_req->derivation_paths,
-                                 seed,
+                                 secret,
                                  payment_pubkey_list,
                                  stake_pubkey_list,
                                  count);
 
-  /* clear seed */
-  memzero(seed, sizeof(seed));
+  /* clear secret */
+  memzero(secret, sizeof(secret));
 
   /* unknown error during derivation */
   if (!result) {

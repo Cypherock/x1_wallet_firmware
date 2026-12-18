@@ -72,7 +72,10 @@
 #include "cardano/get_public_key.pb.h"
 #include "cardano_context.h"
 #include "cardano_priv.h"
+#include "cardano_api.h"
 #include "coin_utils.h"
+#include "memzero.h"
+#include "reconstruct_wallet_flow.h"
 #include "segwit_addr.h"
 
 /*****************************************************************************
@@ -143,10 +146,37 @@ bool cardano_derivation_path_guard(const uint32_t *path, uint8_t levels) {
   uint32_t wallet = path[CARDANO_WALLET_INDEX_POS];
 
   status = (CARDANO_PURPOSE_INDEX == purpose && CARDANO_COIN_INDEX == coin &&
-            CARDANO_ACCOUNT_INDEX == account &&
+            is_hardened(account) && account <= CARDANO_ACCOUNT_INDEX_MAX &&
             CARDANO_CHANGE_INDEX_PAYMENT == change && is_non_hardened(wallet));
 
   return status;
+}
+
+bool cardano_account_path_guard(const uint32_t *path, uint8_t levels) {
+  if (CARDANO_ACCOUNT_DEPTH != levels) {
+    return false;
+  }
+
+  uint32_t purpose = path[CARDANO_PURPOSE_INDEX_POS];
+  uint32_t coin = path[CARDANO_COIN_INDEX_POS];
+  uint32_t account = path[CARDANO_ACCOUNT_INDEX_POS];
+
+  return (CARDANO_PURPOSE_INDEX == purpose && CARDANO_COIN_INDEX == coin &&
+          is_hardened(account) && account <= CARDANO_ACCOUNT_INDEX_MAX);
+}
+
+bool cardano_signing_path_guard(const uint32_t *path, uint8_t levels) {
+  if (CARDANO_IMPLICIT_ACCOUNT_DEPTH != levels) {
+    return false;
+  }
+
+  uint32_t change = path[CARDANO_CHANGE_INDEX_POS];
+  uint32_t index = path[CARDANO_WALLET_INDEX_POS];
+
+  return cardano_account_path_guard(path, CARDANO_ACCOUNT_DEPTH) &&
+         (CARDANO_CHANGE_INDEX_PAYMENT == change ||
+          CARDANO_CHANGE_INDEX_INTERNAL == change) &&
+         is_non_hardened(index);
 }
 
 void stake_derv_from_payment(
@@ -229,4 +259,30 @@ bool get_payment_addr(const uint8_t stake_pub_key[CARDANO_PUBLIC_KEY_SIZE],
 
 double ada_from_lovelace(const uint64_t lovelace) {
   return (double)lovelace * 1e-6;
+}
+
+bool cardano_derivation_scheme_guard(cardano_derivation_scheme_t scheme) {
+  return CARDANO_DERIVATION_SCHEME_LEDGER == scheme ||
+         CARDANO_DERIVATION_SCHEME_ICARUS == scheme;
+}
+
+bool cardano_reconstruct_secret(const uint8_t *wallet_id,
+                                cardano_derivation_scheme_t scheme,
+                                uint8_t secret_out[CARDANO_SECRET_LENGTH]) {
+  bool status = false;
+
+  if (CARDANO_DERIVATION_SCHEME_ICARUS == scheme) {
+    status = reconstruct_cardano_icarus_secret(
+        wallet_id, secret_out, cardano_send_error);
+  } else {
+    uint8_t seed[64] = {0};
+    status = reconstruct_seed(wallet_id, seed, cardano_send_error) &&
+             1 == secret_from_seed_cardano_ledger(seed, sizeof(seed), secret_out);
+    memzero(seed, sizeof(seed));
+  }
+
+  if (!status) {
+    memzero(secret_out, CARDANO_SECRET_LENGTH);
+  }
+  return status;
 }

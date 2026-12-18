@@ -89,10 +89,8 @@ void s_memcpy(uint8_t *dst,
 
 bool derive_hdnode_from_path_cardano(const uint32_t *path,
                                      const size_t path_length,
-                                     const uint8_t *seed,
+                                     const uint8_t *secret,
                                      HDNode *hdnode) {
-  uint8_t secret[CARDANO_SECRET_LENGTH] = {0};
-  secret_from_seed_cardano_ledger(seed, 64, secret);
   hdnode_from_secret_cardano(secret, hdnode);
   for (size_t i = 0; i < path_length; i++) {
     if (0 == hdnode_private_ckd_cardano(hdnode, path[i])) {

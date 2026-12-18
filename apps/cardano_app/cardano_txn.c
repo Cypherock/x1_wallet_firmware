@@ -67,19 +67,14 @@
 #include <string.h>
 
 #include "bip32.h"
+#include "blake2b.h"
 #include "cardano/core.pb.h"
 #include "cardano/sign_txn.pb.h"
 #include "cardano_api.h"
 #include "cardano_context.h"
 #include "cardano_helpers.h"
 #include "cardano_priv.h"
-#include "cbor.h"
-#include "cbor/arrays.h"
-#include "cbor/common.h"
-#include "cbor/data.h"
-#include "cbor/ints.h"
-#include "cbor/maps.h"
-#include "cbor/strings.h"
+#include "cardano_txn_parser.h"
 #include "coin_utils.h"
 #include "common.pb.h"
 #include "composable_app_queue.h"
@@ -105,9 +100,6 @@ cardano_txn_context_t *cardano_txn_context = NULL;
 /*****************************************************************************
  * PRIVATE MACROS AND DEFINES
  *****************************************************************************/
-
-#define CBOR_TXN_BODY_OUTPUTS_KEY_PAIR_ID 1
-#define CBOR_TXN_BODY_FEES_KEY_PAIR_ID 2
 
 /*****************************************************************************
  * PRIVATE TYPEDEFS
@@ -174,19 +166,24 @@ static bool handle_initiate_query(const cardano_query_t *query)
     __attribute__((warn_unused_result));
 
 /**
- * @brief Parses cbor encoded raw cardano transaction
+ * @brief Marks the change output declared in the initiate request
+ * @details The output has to exist, be a base address and not be the only
+ * output: the user has to see at least one recipient.
  *
- * @param txn[in]              Raw cbor encoded transaction
- * @param txn_size[in]         Transaction buffer size
- * @param out_parsed_txn[out]  Reference to @ref cardano_parsed_txn where parsed
- * txn will be stored
- *
- * @returns Bool Indicating whether succeeded or failed
+ * @return bool Indicating if the change output is acceptable
  */
-static bool cardano_parse_and_hash_txn_from_cbor(
-    uint8_t *txn,
-    size_t txn_size,
-    cardano_txn_context_t *out_txn_context) __attribute__((warn_unused_result));
+static bool mark_change_output(void) __attribute__((warn_unused_result));
+
+/**
+ * @brief Checks that the change output pays the account's own address
+ * @details Derives the payment key at the change path and the account's stake
+ * key, and compares the resulting base address with the change output.
+ *
+ * @param[in] secret Cardano root secret to derive keys from
+ * @return bool Indicating if the change output belongs to the account
+ */
+static bool verify_change_output(const uint8_t *secret)
+    __attribute__((warn_unused_result));
 
 /**
  * @brief Fetches complete raw transaction to be signed for verification
@@ -218,47 +215,53 @@ static bool fetch_valid_transaction(cardano_query_t *query)
 static bool get_user_verification() __attribute__((warn_unused_result));
 
 /**
- * @brief Fetches seed for generating public and private key
- * @details The function internally calls wallet reconstruction sub-flow to get
- * access to the seed.
+ * @brief Fetches the root secret for generating public and private key
+ * @details The function internally calls wallet reconstruction sub-flow and
+ * makes the root secret with the derivation scheme of the request.
  *
  * @param query Reference to an instance of cardano_query_t to store transient
  * request from the host
- * @param seed_out seed recontructed from wallet
- * @return bool Indicating if signature for the provided transaction was
- * successfully generated
- * @retval true If all the seed is generated without any error
- * @retval false If seed failed to generate
+ * @param secret_out Cardano root secret for the requested derivation scheme
+ * @return bool Indicating if the secret was generated
+ * @retval true If the secret is generated without any error
+ * @retval false If the secret failed to generate
  */
-static bool fetch_seed(cardano_query_t *query, uint8_t *seed_out)
+static bool fetch_secret(cardano_query_t *query, uint8_t *secret_out)
     __attribute__((warn_unused_result));
 
 /**
- * @brief signs the transaction for the given seed and writes generated
- * signature to `sig`
+ * @brief Checks the signing key paths of the initiate request
+ * @details Every path has to pass cardano_signing_path_guard, all paths have to
+ * use the same account and no path may be repeated.
  *
- * @param[in] seed Seed to derive keys from
- * @param[out] sig Buffer where generated signature will be written to
+ * @param[in] request The initiate request received from the host
+ * @return bool Indicating whether the paths are valid
+ */
+static bool validate_signing_paths(
+    const cardano_sign_txn_initiate_request_t *request)
+    __attribute__((warn_unused_result));
+
+/**
+ * @brief Signs the transaction hash once per requested path
+ * @details The signatures are stored in cardano_txn_context so the root secret
+ * can be cleared before any of them is sent to the host.
+ *
+ * @param[in] secret Cardano root secret to derive keys from
  * @return bool Indicating whether derivation and signing was successful or not
  */
-static bool sign_txn(uint8_t *seed, cardano_sign_txn_signature_response_t *sig)
-    __attribute__((warn_unused_result));
+static bool sign_txn(const uint8_t *secret) __attribute__((warn_unused_result));
 
 /**
- * @brief Sends the generated signature to the host
- * @details The function internally updates the unsigned transaction with a
- * recent blockhash and signs the transaction before sending to the host
+ * @brief Sends the signatures to the host, one per signature request
+ * @details The signatures are sent in the order of the requested paths.
  *
  * @param query Reference to an instance of cardano_query_t to store transient
  * request from the host
- * @param seed seed reconstructed from wallet
- * @param sig Reference to the struct having the signature components
- * @return bool Indicating if the signature is sent to the host
- * @retval true If the signature was sent to host successfully
+ * @return bool Indicating if every signature is sent to the host
+ * @retval true If all signatures were sent to host successfully
  * @retval false If the host responded with unknown/wrong query
  */
-static bool send_signature(cardano_query_t *query,
-                           cardano_sign_txn_signature_response_t *sig)
+static bool send_signatures(cardano_query_t *query)
     __attribute__((warn_unused_result));
 
 /*****************************************************************************
@@ -286,14 +289,61 @@ static bool check_which_request(const cardano_query_t *query,
   return true;
 }
 
+static bool validate_signing_paths(
+    const cardano_sign_txn_initiate_request_t *request) {
+  const pb_size_t count = request->derivation_paths_count;
+  if (0 == count || CARDANO_MAX_SIGNING_KEYS < count) {
+    return false;
+  }
+
+  const uint32_t account =
+      request->derivation_paths[0].path[CARDANO_ACCOUNT_INDEX_POS];
+
+  for (pb_size_t index = 0; index < count; index++) {
+    const cardano_sign_txn_derivation_path_t *path =
+        &request->derivation_paths[index];
+
+    if (!cardano_signing_path_guard(path->path, path->path_count) ||
+        account != path->path[CARDANO_ACCOUNT_INDEX_POS]) {
+      return false;
+    }
+
+    for (pb_size_t other = 0; other < index; other++) {
+      if (0 == memcmp(path->path,
+                      request->derivation_paths[other].path,
+                      sizeof(path->path))) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
 static bool validate_request_data(const cardano_sign_txn_request_t *request) {
   bool status = true;
 
-  if (!cardano_derivation_path_guard(request->initiate.derivation_path,
-                                     request->initiate.derivation_path_count)) {
+  if (!cardano_derivation_scheme_guard(request->initiate.derivation_scheme)) {
     cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                        ERROR_DATA_FLOW_INVALID_DATA);
-    status = false;
+    return false;
+  }
+
+  if (!validate_signing_paths(&request->initiate)) {
+    cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                       ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+
+  /* the change has to go to the account that signs */
+  const cardano_sign_txn_change_output_t *change = &request->initiate.change;
+  if (request->initiate.has_change &&
+      (!cardano_signing_path_guard(change->path, change->path_count) ||
+       request->initiate.derivation_paths[0].path[CARDANO_ACCOUNT_INDEX_POS] !=
+           change->path[CARDANO_ACCOUNT_INDEX_POS])) {
+    cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                       ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
   }
 
   caq_node_data_t data = {.applet_id = get_applet_id()};
@@ -351,141 +401,6 @@ static bool handle_initiate_query(const cardano_query_t *query) {
   return true;
 }
 
-static bool cardano_parse_and_hash_txn_from_cbor(
-    uint8_t *txn,
-    size_t txn_size,
-    cardano_txn_context_t *out_txn_context) {
-  /* get txn body  */
-  struct cbor_load_result result;
-  cbor_item_t *txn_body_cbor = cbor_load(txn, txn_size, &result);
-
-  if (CBOR_ERR_NONE != result.error.code) {
-    return false;
-  }
-
-  /* extract and store fields */
-
-  /* should be a map */
-  if (!cbor_isa_map(txn_body_cbor)) {
-    return false;
-  }
-
-  size_t txn_body_key_value_count = cbor_map_size(txn_body_cbor);
-
-  /* should have at least 4 elements */
-  if (4 > txn_body_key_value_count) {
-    return false;
-  }
-
-  /* txn body key value pairs */
-  struct cbor_pair *txn_body_key_value = cbor_map_handle(txn_body_cbor);
-
-  for (size_t i = 0; i < txn_body_key_value_count; i++) {
-    /* get key value pair */
-    struct cbor_pair *key_pair = &txn_body_key_value[i];
-
-    /* key is always a uint */
-    if (!cbor_isa_uint(key_pair->key)) {
-      return false;
-    }
-
-    uint64_t key_value_pair_id = cbor_get_int(key_pair->key);
-    switch (key_value_pair_id) {
-        /* outputs */
-      case CBOR_TXN_BODY_OUTPUTS_KEY_PAIR_ID: {
-        /* should be an array of outputs */
-        if (!cbor_isa_array(key_pair->value)) {
-          return false;
-        }
-
-        size_t outputs_size = cbor_array_size(key_pair->value);
-
-        /* there should be atleast 1 output */
-        if (0 >= outputs_size) {
-          return false;
-        }
-
-        out_txn_context->parsed_txn.outputs_count = outputs_size;
-        out_txn_context->parsed_txn.outputs =
-            (cardano_output *)malloc(sizeof(cardano_output) * outputs_size);
-
-        /* for each output in outputs */
-        for (size_t output_i = 0; output_i < outputs_size; output_i++) {
-          cbor_item_t *output = cbor_array_get(key_pair->value, output_i);
-
-          /* each output is a array of 2 elements */
-          if (!cbor_isa_array(output) || cbor_array_size(output) != 2) {
-            return false;
-          }
-
-          /* first element is a byte string of raw address of not more than
-           * length 29 */
-          cbor_item_t *raw_addr_wrapped = cbor_array_get(output, 0);
-          if (!cbor_isa_bytestring(raw_addr_wrapped) ||
-              29 < cbor_string_length(raw_addr_wrapped)) {
-            return false;
-          }
-
-          uint8_t *raw_addr = cbor_string_handle(raw_addr_wrapped);
-
-          /* blake2b hash the raw address */
-          uint8_t address[60] = {0};
-          blake2b(raw_addr, 29, address, 28);
-
-          /* convert to 5 bit symbols */
-          uint8_t raw_addr_5bit[64];
-          size_t raw_addr_5bit_len = 0;
-          if (!convert_bits_bech32(
-                  raw_addr_5bit, &raw_addr_5bit_len, raw_addr, 29)) {
-            return false;
-          }
-
-          /* bech32 encode */
-          if (!bech32_encode(
-                  (char *)&out_txn_context->parsed_txn.outputs[output_i]
-                      .receiver_addr,
-                  PAYMENT_BECH32_PREFIX,
-                  raw_addr_5bit,
-                  raw_addr_5bit_len)) {
-            return false;
-          }
-
-          /* amount */
-          cbor_item_t *sending_amount = cbor_array_get(output, 1);
-          if (!cbor_isa_uint(sending_amount)) {
-            return false;
-          }
-
-          out_txn_context->parsed_txn.outputs[output_i].receive_amount =
-              cbor_get_int(sending_amount);
-        }
-        break;
-      }
-
-        /* fees  */
-      case CBOR_TXN_BODY_FEES_KEY_PAIR_ID: {
-        if (!cbor_isa_uint(key_pair->value)) {
-          return false;
-        }
-
-        out_txn_context->parsed_txn.fees = cbor_get_int(key_pair->value);
-        break;
-      }
-      default:
-        break;
-    }
-  }
-
-  /* hash */
-  blake2b(txn,
-          txn_size,
-          out_txn_context->transaction_hash,
-          CARDANO_HASHED_TXN_SIZE);
-  /* cleanup */
-  cbor_decref(&txn_body_cbor);
-  return true;
-}
-
 static bool fetch_valid_transaction(cardano_query_t *query) {
   uint32_t total_txn_size = cardano_txn_context->init_info.transaction_size;
   const cardano_sign_txn_data_t *txn_data = &query->sign_txn.txn_data;
@@ -494,8 +409,20 @@ static bool fetch_valid_transaction(cardano_query_t *query) {
 
   uint32_t read_size = 0;
   cardano_result_t response = init_cardano_result(CARDANO_RESULT_SIGN_TXN_TAG);
+
+  /* no valid transaction is larger, and the size comes from the host */
+  if (0 == total_txn_size || CARDANO_MAX_TXN_SIZE < total_txn_size) {
+    cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                       ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+
   /* allocate mem for storing entire trnsaction */
   cardano_txn_context->transaction = (uint8_t *)malloc(total_txn_size);
+  if (NULL == cardano_txn_context->transaction) {
+    cardano_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return false;
+  }
 
   for (;;) {
     /* invalid request? */
@@ -542,13 +469,90 @@ static bool fetch_valid_transaction(cardano_query_t *query) {
     return false;
   }
 
-  if (!cardano_parse_and_hash_txn_from_cbor(cardano_txn_context->transaction,
-                                            total_txn_size,
-                                            cardano_txn_context)) {
+  if (!cardano_parse_txn_body(cardano_txn_context->transaction,
+                              total_txn_size,
+                              &cardano_txn_context->parsed_txn) ||
+      !mark_change_output()) {
+    cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                       ERROR_DATA_FLOW_INVALID_DATA);
     return false;
   }
 
+  /* the transaction id, blake2b-256 of the body, which is what gets signed
+   * (transaction_id = hash32):
+   * https://github.com/IntersectMBO/cardano-ledger/blob/9ef91412eec246062fa811513bc7e3f5d472c0fb/eras/conway/impl/cddl/data/conway.cddl#L134
+   */
+  blake2b(cardano_txn_context->transaction,
+          total_txn_size,
+          cardano_txn_context->transaction_hash,
+          CARDANO_HASHED_TXN_SIZE);
+
   return true;
+}
+
+static bool mark_change_output(void) {
+  const cardano_sign_txn_initiate_request_t *init_info =
+      &cardano_txn_context->init_info;
+  cardano_parsed_info *parsed = &cardano_txn_context->parsed_txn;
+
+  if (!init_info->has_change) {
+    return true;
+  }
+
+  const uint32_t index = init_info->change.output_index;
+  if (parsed->outputs_count <= index || 2 > parsed->outputs_count) {
+    return false;
+  }
+
+  cardano_output *output = &parsed->outputs[index];
+  /* only a key based base address can be the account's own */
+  if (CARDANO_BASE_ADDR_SIZE != output->raw_addr_len ||
+      0 != (output->raw_addr[0] >> 4)) {
+    return false;
+  }
+
+  output->is_change = true;
+  return true;
+}
+
+static bool verify_change_output(const uint8_t *secret) {
+  const cardano_sign_txn_initiate_request_t *init_info =
+      &cardano_txn_context->init_info;
+
+  if (!init_info->has_change) {
+    return true;
+  }
+
+  const cardano_sign_txn_change_output_t *change = &init_info->change;
+  const cardano_output *output =
+      &cardano_txn_context->parsed_txn.outputs[change->output_index];
+
+  /* the stake key of the same account, m/1852'/1815'/account'/2/0, makes the
+   * change a base address of the account (CIP-1852 roles, CIP-19 type 0):
+   * https://cips.cardano.org/cip/CIP-1852 */
+  uint32_t stake_path[CARDANO_IMPLICIT_ACCOUNT_DEPTH] = {0};
+  memcpy(stake_path, change->path, sizeof(stake_path));
+  stake_path[CARDANO_CHANGE_INDEX_POS] = CARDANO_CHANGE_INDEX_STAKE;
+  stake_path[CARDANO_WALLET_INDEX_POS] = 0;
+
+  HDNode payment_node = {0};
+  HDNode stake_node = {0};
+  uint8_t address[CARDANO_PAYMENT_ADDR_LENGTH] = {0};
+
+  bool status =
+      derive_hdnode_from_path_cardano(
+          change->path, change->path_count, secret, &payment_node) &&
+      derive_hdnode_from_path_cardano(
+          stake_path, CARDANO_IMPLICIT_ACCOUNT_DEPTH, secret, &stake_node) &&
+      get_payment_addr(
+          stake_node.public_key + 1, payment_node.public_key + 1, address) &&
+      0 == strncmp((const char *)address,
+                   (const char *)output->receiver_addr,
+                   sizeof(address));
+
+  memzero(&payment_node, sizeof(payment_node));
+  memzero(&stake_node, sizeof(stake_node));
+  return status;
 }
 
 static bool get_user_verification() {
@@ -558,9 +562,16 @@ static bool get_user_verification() {
 
   char display[100] = {'\0'};
 
+  int recipient = 0;
   for (size_t output_i = 0;
        output_i < cardano_txn_context->parsed_txn.outputs_count;
        output_i++) {
+    /* the change is checked against the account's keys before signing */
+    if (cardano_txn_context->parsed_txn.outputs[output_i].is_change) {
+      continue;
+    }
+    recipient++;
+
     memcpy(to_address,
            cardano_txn_context->parsed_txn.outputs[output_i].receiver_addr,
            CARDANO_PAYMENT_ADDR_LENGTH);
@@ -574,7 +585,7 @@ static bool get_user_verification() {
 
     char title[30] = {0};
     (void)snprintf(
-        title, sizeof(title), "%s #%d", ui_text_verify_address, output_i + 1);
+        title, sizeof(title), "%s #%d", ui_text_verify_address, recipient);
     if (!core_scroll_page(title, to_address, cardano_send_error)) {
       return false;
     }
@@ -587,7 +598,7 @@ static bool get_user_verification() {
     (void)snprintf(display,
                    sizeof(display),
                    "Verify amount #%d\n%s\n%s",
-                   output_i + 1,
+                   recipient,
                    amount_string,
                    CARDANO_LUNIT);
 
@@ -611,15 +622,15 @@ static bool get_user_verification() {
   return true;
 }
 
-static bool fetch_seed(cardano_query_t *query, uint8_t *seed_out) {
+static bool fetch_secret(cardano_query_t *query, uint8_t *secret_out) {
   if (!cardano_get_query(query, CARDANO_QUERY_SIGN_TXN_TAG)) {
     return false;
   }
 
-  if (!reconstruct_seed(cardano_txn_context->init_info.wallet_id,
-                        seed_out,
-                        cardano_send_error)) {
-    memzero(seed_out, sizeof(seed_out));
+  if (!cardano_reconstruct_secret(
+          cardano_txn_context->init_info.wallet_id,
+          cardano_txn_context->init_info.derivation_scheme,
+          secret_out)) {
     return false;
   }
 
@@ -627,46 +638,58 @@ static bool fetch_seed(cardano_query_t *query, uint8_t *seed_out) {
   return true;
 }
 
-static bool sign_txn(uint8_t *seed,
-                     cardano_sign_txn_signature_response_t *sig) {
+static bool sign_txn(const uint8_t *secret) {
+  const cardano_sign_txn_initiate_request_t *init_info =
+      &cardano_txn_context->init_info;
   HDNode hdnode = {0};
-  const size_t depth = cardano_txn_context->init_info.derivation_path_count;
-  const uint32_t *hd_path = cardano_txn_context->init_info.derivation_path;
 
-  /* derive keys */
-  if (!derive_hdnode_from_path_cardano(hd_path, depth, seed, &hdnode)) {
-    return false;
+  for (pb_size_t index = 0; index < init_info->derivation_paths_count;
+       index++) {
+    const cardano_sign_txn_derivation_path_t *path =
+        &init_info->derivation_paths[index];
+
+    /* derive keys */
+    if (!derive_hdnode_from_path_cardano(
+            path->path, path->path_count, secret, &hdnode)) {
+      memzero(&hdnode, sizeof(hdnode));
+      return false;
+    }
+
+    /* sign: each signature becomes a vkeywitness [vkey, signature] of the
+     * transaction id:
+     * https://github.com/IntersectMBO/cardano-ledger/blob/9ef91412eec246062fa811513bc7e3f5d472c0fb/eras/conway/impl/cddl/data/conway.cddl#L773
+     */
+    ed25519_sign_ext(cardano_txn_context->transaction_hash,
+                     CARDANO_HASHED_TXN_SIZE,
+                     hdnode.private_key,
+                     hdnode.private_key_extension,
+                     hdnode.public_key + 1,
+                     cardano_txn_context->signatures[index]);
+    memzero(&hdnode, sizeof(hdnode));
   }
 
-  /* sign */
-  hdnode_fill_public_key(&hdnode);
-  ed25519_sign(cardano_txn_context->transaction_hash,
-               CARDANO_HASHED_TXN_SIZE,
-               hdnode.private_key,
-               hdnode.public_key,
-               sig->signature);
-  memzero(seed, 64);
-  memzero(&hdnode, sizeof(hdnode));
   return true;
 }
 
-static bool send_signature(cardano_query_t *query,
-                           cardano_sign_txn_signature_response_t *sig) {
-  /* verify request from host */
-  if (!cardano_get_query(query, CARDANO_QUERY_SIGN_TXN_TAG) ||
-      !check_which_request(query, CARDANO_SIGN_TXN_REQUEST_SIGNATURE_TAG)) {
-    return false;
+static bool send_signatures(cardano_query_t *query) {
+  const pb_size_t count = cardano_txn_context->init_info.derivation_paths_count;
+
+  for (pb_size_t index = 0; index < count; index++) {
+    /* verify request from host */
+    if (!cardano_get_query(query, CARDANO_QUERY_SIGN_TXN_TAG) ||
+        !check_which_request(query, CARDANO_SIGN_TXN_REQUEST_SIGNATURE_TAG)) {
+      return false;
+    }
+
+    cardano_result_t result = init_cardano_result(CARDANO_RESULT_SIGN_TXN_TAG);
+    result.sign_txn.which_response = CARDANO_SIGN_TXN_RESPONSE_SIGNATURE_TAG;
+    memcpy(result.sign_txn.signature.signature,
+           cardano_txn_context->signatures[index],
+           CARDANO_SIGNATURE_SIZE);
+
+    cardano_send_result(&result);
   }
 
-  cardano_result_t result = init_cardano_result(CARDANO_RESULT_SIGN_TXN_TAG);
-  result.sign_txn.which_response = CARDANO_SIGN_TXN_RESPONSE_SIGNATURE_TAG;
-
-  /* copy to result */
-  memcpy(&result.sign_txn.signature,
-         sig,
-         sizeof(cardano_sign_txn_signature_response_t));
-
-  cardano_send_result(&result);
   return true;
 }
 
@@ -677,26 +700,37 @@ static bool send_signature(cardano_query_t *query,
 void cardano_sign_transaction(cardano_query_t *query) {
   cardano_txn_context =
       (cardano_txn_context_t *)malloc(sizeof(cardano_txn_context_t));
+  if (NULL == cardano_txn_context) {
+    cardano_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return;
+  }
   memzero(cardano_txn_context, sizeof(cardano_txn_context_t));
 
-  cardano_sign_txn_signature_response_t sig = {0};
-  uint8_t seed[64] = {0};
+  uint8_t secret[CARDANO_SECRET_LENGTH] = {0};
 
   if (handle_initiate_query(query) && fetch_valid_transaction(query) &&
-      get_user_verification() && fetch_seed(query, seed) &&
-      sign_txn(seed, &sig) && send_signature(query, &sig)) {
-    delay_scr_init(ui_text_check_cysync, DELAY_TIME);
+      get_user_verification() && fetch_secret(query, secret)) {
+    /* the change was not shown, so it has to be ours before anything is
+     * signed */
+    const bool is_change_valid = verify_change_output(secret);
+    const bool signed_txn = is_change_valid && sign_txn(secret);
+    /* no need for the secret while the host collects the signatures */
+    memzero(secret, sizeof(secret));
+
+    if (!is_change_valid) {
+      cardano_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                         ERROR_DATA_FLOW_INVALID_DATA);
+    } else if (!signed_txn) {
+      cardano_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    } else if (send_signatures(query)) {
+      delay_scr_init(ui_text_check_cysync, DELAY_TIME);
+    }
   }
+  memzero(secret, sizeof(secret));
 
   if (NULL != cardano_txn_context->transaction) {
     free(cardano_txn_context->transaction);
     cardano_txn_context->transaction = NULL;
-  }
-
-  if (NULL != cardano_txn_context->parsed_txn.outputs) {
-    free(cardano_txn_context->parsed_txn.outputs);
-    cardano_txn_context->parsed_txn.outputs = NULL;
-    cardano_txn_context->parsed_txn.outputs_count = 0;
   }
 
   if (NULL != cardano_txn_context) {
