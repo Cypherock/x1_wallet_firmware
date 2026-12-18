@@ -520,9 +520,7 @@ static bool is_felt_value(const uint8_t *bytes, uint32_t size, uint8_t value) {
   return value == bytes[size - 1];
 }
 
-static bool get_invoke_txn_user_verification() {
-  // verify address
-  char address[100] = "0x";
+static bool is_supported_invoke_calldata(void) {
   // exactly one call with 3 calldata items:
   // [call count = 1, to, selector, calldata length = 3, recipient, low, high]
   // so no other call can be appended that is signed but not shown
@@ -577,6 +575,18 @@ static bool get_invoke_txn_user_verification() {
       STARKNET_BIGNUM_SIZE) {
     return false;
   }
+  return true;
+}
+
+static bool get_invoke_txn_user_verification() {
+  if (!is_supported_invoke_calldata()) {
+    starknet_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                        ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+
+  // verify address
+  char address[100] = "0x";
   byte_array_to_hex_string(
       starknet_txn_context->invoke_txn->calldata.value[4].bytes,
       STARKNET_BIGNUM_SIZE,
