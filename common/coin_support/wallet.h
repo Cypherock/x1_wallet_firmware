@@ -33,6 +33,13 @@
   NONCE_SIZE + 4    // 3 bytes as RFU and LSB as version byte
 #define HASH_SIZE 32
 #define WALLET_MAC_SIZE 16
+/// Index of the version byte in a share's padded nonce
+#define SHARE_ENCRYPTION_VERSION_INDEX (PADDED_NONCE_SIZE - 1)
+/// One nonce and an unchecked tag for all shares of a wallet
+#define SHARE_ENCRYPTION_VERSION_1 0x01
+/// A nonce per share (wallet nonce with the share's x-coordinate mixed in) and
+/// a tag with fixed associated data, checked on card shares
+#define SHARE_ENCRYPTION_VERSION_2 0x02
 #define PIN_SHARE_SIZE 80
 #define CHECKSUM_SIZE 4
 #define NAME_SIZE 16         ///< Size of name of wallet
@@ -195,10 +202,10 @@ extern Wallet wallet;
 void clear_wallet_data();
 
 /**
- * @brief Encrypts hash of share using chachapoly
- * @details
- *
- * @param []
+ * @brief Encrypts the shares with ChaCha20-Poly1305 under the PIN hash
+ * @details Share i is the point x = i + 1 (as convert_to_shares makes them).
+ * The format follows the version byte of each share's encryption data, see
+ * SHARE_ENCRYPTION_VERSION_1 and SHARE_ENCRYPTION_VERSION_2.
  *
  * @return Success status
  * @retval true Success
@@ -212,14 +219,15 @@ void clear_wallet_data();
 bool encrypt_shares();
 
 /**
- * @brief Decrypt hash of share using chachapoly
- * @details
- *
- * @param []
+ * @brief Decrypts the shares with ChaCha20-Poly1305 under the PIN hash
+ * @details The x-coordinate of each share is taken from
+ * wallet_shamir_data.share_x_coords. For version 2 the tag of every card share
+ * (x = 1 to 4) is checked; the device share (x = 5) has no tag on flash and is
+ * covered by the wallet id check of the rebuilt seed.
  *
  * @return Success status
  * @retval true Success
- * @retval false Failure
+ * @retval false A card share's tag did not match (the shares are wiped)
  *
  * @see
  * @since v1.0.0

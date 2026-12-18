@@ -202,7 +202,8 @@ void derive_wallet_nonce(
     // First 12 bytes of share_encryption_data are wallet nonce.
     memcpy(share_encryption_data[i], wallet_nonce, NONCE_SIZE);
     // Skip next 3 bytes as RFU
-    // Version byte
-    share_encryption_data[i][15] = 0x01;
+    // Version byte: new wallets use a nonce per share and a checked tag
+    share_encryption_data[i][SHARE_ENCRYPTION_VERSION_INDEX] =
+        SHARE_ENCRYPTION_VERSION_2;
   }
 }
