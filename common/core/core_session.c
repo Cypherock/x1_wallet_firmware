@@ -362,6 +362,18 @@ void core_session_clear_metadata() {
   session.state = SESSION_INIT;
 }
 
+bool core_verify_server_signature(const uint8_t *msg,
+                                  size_t len,
+                                  const uint8_t *signature) {
+  ASSERT(msg != NULL && signature != NULL);
+  uint8_t server_verification_pub_key[SESSION_PUB_KEY_SIZE];
+  derive_server_public_key(server_verification_pub_key);
+  uint8_t hash[SHA256_DIGEST_LENGTH] = {0};
+  sha256_Raw(msg, len, hash);
+  return 0 == ecdsa_verify_digest(
+                  &nist256p1, server_verification_pub_key, signature, hash);
+}
+
 session_error_type_e core_session_parse_start_message(
     const core_msg_t *core_msg) {
   session_set_defaults();

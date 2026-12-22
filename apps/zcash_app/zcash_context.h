@@ -64,9 +64,12 @@
 // be less than or equal to 499999999 for non-coinbase transactions"; a zero
 // nExpiryHeight never expires
 #define ZCASH_MAX_EXPIRY_HEIGHT 499999999
-// NU7 consensus branch id, the only one the device signs for
-// Spec section 4.10 "SIGHASH Transaction Hashing", p.56
-#define ZCASH_CONSENSUS_BRANCH_ID 0x77190AD9
+// The consensus branch id comes from the host with a server signature over
+// prefix || branch id (4 bytes BE) || a nonce the device issued for this flow
+#define ZCASH_BRANCH_ID_GRANT_PREFIX "zec-bid/v1"
+#define ZCASH_BRANCH_ID_GRANT_PREFIX_SIZE                                      \
+  (sizeof(ZCASH_BRANCH_ID_GRANT_PREFIX) - 1)
+#define ZCASH_NONCE_SIZE 32
 
 // Ironwood action: cv nf rk cmx epk (32 each), enc 580, out 80
 // Ironwood actions use the OrchardAction encoding, 820 bytes each:

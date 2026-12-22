@@ -325,3 +325,15 @@ TEST_GROUP_RUNNER(zcash_note_test) {
   RUN_TEST_CASE(zcash_note_test, zcash_note_point_from_bytes_invalid);
   RUN_TEST_CASE(zcash_note_test, zcash_note_incomplete_add_exceptional);
 }
+
+TEST_GROUP_RUNNER(zcash_private_send_test) {
+  RUN_TEST_CASE(zcash_private_send_test,
+                zcash_private_send_transparent_deposit);
+  RUN_TEST_CASE(zcash_private_send_test, zcash_private_send_ironwood_deposit);
+  RUN_TEST_CASE(zcash_private_send_test,
+                zcash_private_send_other_address_rejected);
+  RUN_TEST_CASE(zcash_private_send_test,
+                zcash_private_send_signature_single_use);
+  RUN_TEST_CASE(zcash_private_send_test,
+                zcash_private_send_other_wallet_rejected);
+}

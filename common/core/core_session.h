@@ -111,6 +111,21 @@ session_error_type_e core_session_parse_start_message(
     const core_msg_t *core_msg);
 
 /**
+ * @brief Verifies a server signature over a message.
+ *
+ * The signature is P-256 raw r || s over sha256(msg), made with the server key
+ * derived from the card root xpub at SESSION_KEY_INDEX.
+ *
+ * @param msg The signed message
+ * @param len Length of msg in bytes
+ * @param signature 64 byte raw r || s signature
+ * @return true if the signature is valid, false otherwise
+ */
+bool core_verify_server_signature(const uint8_t *msg,
+                                  size_t len,
+                                  const uint8_t *signature);
+
+/**
  * @brief Encrypts data using AES-CBC mode.
  *
  * This function encrypts the input data using AES-CBC (Cipher Block Chaining)

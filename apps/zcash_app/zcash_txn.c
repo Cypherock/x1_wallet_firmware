@@ -64,13 +64,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "bignum.h"
 #include "bip32.h"
 #include "byte_stream.h"
 #include "coin_utils.h"
 #include "common.pb.h"
+#include "composable_app_queue.h"
 #include "constant_texts.h"
+#include "core_session.h"
 #include "curves.h"
 #include "ecdsa.h"
+#include "exchange_main.h"
 #include "reconstruct_wallet_flow.h"
 #include "status_api.h"
 #include "ui_core_confirm.h"
@@ -302,6 +306,9 @@ static bool send_signature(zcash_query_t *query, const der_sig_t *sigs);
  * STATIC VARIABLES
  *****************************************************************************/
 
+// This variable is needed for the exchange flow and needs to maintain its state
+// across function calls.
+static bool use_signature_verification = false;
 static zcash_txn_context_t *zcash_txn_context = NULL;
 static const common_chunk_payload_t *payload = NULL;
 static zcash_query_t *hoisted_query = NULL;
@@ -338,6 +345,16 @@ static bool validate_request_data(const zcash_sign_txn_request_t *request) {
     status = false;
   }
 
+  caq_node_data_t data = {.applet_id = get_applet_id()};
+
+  memzero(data.params, sizeof(data.params));
+  memcpy(data.params,
+         request->initiate.wallet_id,
+         sizeof(request->initiate.wallet_id));
+  data.params[32] = EXCHANGE_FLOW_TAG_SEND;
+
+  use_signature_verification = exchange_app_validate_caq(data);
+
   return status;
 }
 
@@ -369,7 +386,15 @@ static bool handle_initiate_query(const zcash_query_t *query) {
   memcpy(&zcash_txn_context->init_info,
          &query->sign_txn.initiate,
          sizeof(zcash_sign_txn_initiate_request_t));
-  send_response(ZCASH_SIGN_TXN_RESPONSE_CONFIRMATION_TAG);
+  // fresh for this flow only; the host gets it signed by the server together
+  // with the branch id, checked in fetch_transaction_meta()
+  random_generate(zcash_txn_context->branch_id_nonce, ZCASH_NONCE_SIZE);
+  zcash_result_t result = init_zcash_result(ZCASH_RESULT_SIGN_TXN_TAG);
+  result.sign_txn.which_response = ZCASH_SIGN_TXN_RESPONSE_CONFIRMATION_TAG;
+  memcpy(result.sign_txn.confirmation.nonce,
+         zcash_txn_context->branch_id_nonce,
+         ZCASH_NONCE_SIZE);
+  zcash_send_result(&result);
   // show processing screen for a minimum duration (additional time will add due
   // to actual processing)
   delay_scr_init(ui_text_processing, DELAY_SHORT);
@@ -396,13 +421,35 @@ static bool fetch_transaction_meta(zcash_query_t *query) {
   // forever
   bool timing_valid = (0 == meta->lock_time && 0 < meta->expiry_height &&
                        ZCASH_MAX_EXPIRY_HEIGHT >= meta->expiry_height);
-  // check important information for supported/compatibility
+  // check important information for supported/compatibility; the branch id is
+  // nonzero: https://zips.z.cash/zip-0225 "Common Transaction Fields"
   if (!timing_valid || ZCASH_SIGHASH_ALL != meta->sighash ||
-      ZCASH_CONSENSUS_BRANCH_ID != meta->consensus_branch_id ||
-      (!v5_valid && !v6_valid) || 0 == in_count ||
-      (0 == out_count && 0 == shielded_count) || ZCASH_MAX_INPUTS < in_count ||
-      ZCASH_MAX_OUTPUTS < out_count ||
+      0 == meta->consensus_branch_id || (!v5_valid && !v6_valid) ||
+      0 == in_count || (0 == out_count && 0 == shielded_count) ||
+      ZCASH_MAX_INPUTS < in_count || ZCASH_MAX_OUTPUTS < out_count ||
       ZCASH_MAX_UTXO_SUM < (in_count + out_count)) {
+    zcash_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                     ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+
+  // The host supplies the branch id, so a network upgrade needs no firmware
+  // update. The server signs it with this flow's nonce, so the host can neither
+  // pick an id nor replay an old grant. A wrong id cannot move funds: the
+  // signature digest commits to it (https://zips.z.cash/zip-0244 "Signature
+  // Digest") and is invalid on any other branch (https://zips.z.cash/zip-0200
+  // "Two-way replay protection").
+  uint8_t grant[ZCASH_BRANCH_ID_GRANT_PREFIX_SIZE + sizeof(uint32_t) +
+                ZCASH_NONCE_SIZE] = {0};
+  memcpy(
+      grant, ZCASH_BRANCH_ID_GRANT_PREFIX, ZCASH_BRANCH_ID_GRANT_PREFIX_SIZE);
+  write_be(grant + ZCASH_BRANCH_ID_GRANT_PREFIX_SIZE,
+           meta->consensus_branch_id);
+  memcpy(grant + ZCASH_BRANCH_ID_GRANT_PREFIX_SIZE + sizeof(uint32_t),
+         zcash_txn_context->branch_id_nonce,
+         ZCASH_NONCE_SIZE);
+  if (!core_verify_server_signature(
+          grant, sizeof(grant), meta->consensus_branch_id_signature)) {
     zcash_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                      ERROR_DATA_FLOW_INVALID_DATA);
     return false;
@@ -712,6 +759,13 @@ static bool get_user_verification() {
       return false;
     }
 
+    if (use_signature_verification) {
+      if (!exchange_validate_stored_signature(address, sizeof(address))) {
+        zcash_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, status);
+        return false;
+      }
+    }
+
     if (!core_scroll_page(title, address, zcash_send_error) ||
         !core_scroll_page(title, value, zcash_send_error)) {
       return false;
@@ -725,6 +779,15 @@ static bool get_user_verification() {
     snprintf(title, sizeof(title), UI_TEXT_ZCASH_SHIELDED_RECEIVER, (idx + 1));
     total_output += output->value;
     zcash_format_value(output->value, value, sizeof(value));
+
+    // the device shows this UA, so it must be the server-signed deposit address
+    if (use_signature_verification) {
+      if (!exchange_validate_stored_signature(output->address,
+                                              sizeof(output->address))) {
+        zcash_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+        return false;
+      }
+    }
 
     if (!core_scroll_page(title, output->address, zcash_send_error) ||
         !core_scroll_page(title, value, zcash_send_error)) {

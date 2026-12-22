@@ -65,6 +65,8 @@ typedef struct {
    * @note Populated by handle_initiate_query()
    */
   zcash_sign_txn_initiate_request_t init_info;
+  // issued in handle_initiate_query(); the server signs the branch id with it
+  uint8_t branch_id_nonce[ZCASH_NONCE_SIZE];
   /**
    * The structure holds the top-level simple datatypes of the transaction.
    * @note Populated by fetch_transaction_meta()

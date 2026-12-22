@@ -110,6 +110,7 @@ void RunAllTests(void) {
   RUN_TEST_GROUP(solana_add_account_test);
   RUN_TEST_GROUP(zcash_txn_helper_test);
   RUN_TEST_GROUP(zcash_note_test);
+  RUN_TEST_GROUP(zcash_private_send_test);
 #ifdef NEAR_FLOW_MANUAL_TEST
   RUN_TEST_GROUP(near_txn_user_verification_test);
 #endif
