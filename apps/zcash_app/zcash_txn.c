@@ -394,6 +394,8 @@ static bool handle_initiate_query(const zcash_query_t *query) {
   memcpy(result.sign_txn.confirmation.nonce,
          zcash_txn_context->branch_id_nonce,
          ZCASH_NONCE_SIZE);
+  // the key core_verify_server_signature() checks the grant with
+  result.sign_txn.confirmation.key_index = SESSION_KEY_INDEX;
   zcash_send_result(&result);
   // show processing screen for a minimum duration (additional time will add due
   // to actual processing)
