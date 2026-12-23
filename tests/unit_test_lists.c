@@ -304,3 +304,36 @@ TEST_GROUP_RUNNER(btc_inputs_validator_tests) {
   RUN_TEST_CASE(btc_inputs_validator_tests,
                 btc_validate_inputs_for_a_transaction_with_witness_data);
 }
+
+TEST_GROUP_RUNNER(zcash_txn_helper_test) {
+  RUN_TEST_CASE(zcash_txn_helper_test, zcash_txn_helper_v5_digest);
+  RUN_TEST_CASE(zcash_txn_helper_test, zcash_txn_helper_v6_digest);
+  RUN_TEST_CASE(zcash_txn_helper_test, zcash_txn_helper_ironwood_size_mismatch);
+  RUN_TEST_CASE(zcash_txn_helper_test, zcash_script_p2pkh_mainnet_address);
+}
+
+TEST_GROUP_RUNNER(zcash_note_test) {
+  RUN_TEST_CASE(zcash_note_test, zcash_note_ua_orchard_receiver);
+  RUN_TEST_CASE(zcash_note_test, zcash_note_ua_invalid);
+  RUN_TEST_CASE(zcash_note_test, zcash_note_diversify_hash);
+  RUN_TEST_CASE(zcash_note_test, zcash_note_verify_valid);
+  RUN_TEST_CASE(zcash_note_test, zcash_note_verify_wrong_value);
+  RUN_TEST_CASE(zcash_note_test, zcash_note_verify_wrong_rseed);
+  RUN_TEST_CASE(zcash_note_test, zcash_note_verify_other_receiver);
+  RUN_TEST_CASE(zcash_note_test, zcash_note_verify_tampered_action);
+  RUN_TEST_CASE(zcash_note_test, zcash_note_verify_missing_input);
+  RUN_TEST_CASE(zcash_note_test, zcash_note_point_from_bytes_invalid);
+  RUN_TEST_CASE(zcash_note_test, zcash_note_incomplete_add_exceptional);
+}
+
+TEST_GROUP_RUNNER(zcash_private_send_test) {
+  RUN_TEST_CASE(zcash_private_send_test,
+                zcash_private_send_transparent_deposit);
+  RUN_TEST_CASE(zcash_private_send_test, zcash_private_send_ironwood_deposit);
+  RUN_TEST_CASE(zcash_private_send_test,
+                zcash_private_send_other_address_rejected);
+  RUN_TEST_CASE(zcash_private_send_test,
+                zcash_private_send_signature_single_use);
+  RUN_TEST_CASE(zcash_private_send_test,
+                zcash_private_send_other_wallet_rejected);
+}
