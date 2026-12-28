@@ -203,6 +203,11 @@ int btc_get_script_pub_address(const uint8_t *script,
       if ('\0' == g_btc_app->bech32_hrp[0]) {
         return -1;
       }
+      // only the witness program is shown, so the script must hold nothing
+      // more than the version and the program
+      if (script_len < 2 || script_len != 2 + (size_t)script[1]) {
+        return -1;
+      }
 
       int version = (script[0] == 0 ? 0 : script[0] - 0x50);
       // get null-terminated string output address

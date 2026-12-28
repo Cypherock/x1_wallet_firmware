@@ -209,7 +209,7 @@ static inline bool btc_is_p2wpkh(const uint8_t *script, size_t script_len) {
 // Refer:
 // https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki#user-content-P2WSH
 static inline bool btc_is_p2wsh(const uint8_t *script, size_t script_len) {
-  return 43 == script_len && OP_0 == script[0] && 0x20 == script[1];
+  return 34 == script_len && OP_0 == script[0] && 0x20 == script[1];
 }
 
 // Refer:
