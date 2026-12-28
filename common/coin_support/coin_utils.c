@@ -58,8 +58,9 @@
  */
 #include "coin_utils.h"
 
-#include <stdbool.h>
+#include "segwit_addr.h"
 
+#ifndef BTC_ONLY_BUILD
 #include "arbitrum.h"
 #include "avalanche.h"
 #include "bip32.h"
@@ -71,15 +72,16 @@
 #include "near.h"
 #include "optimism.h"
 #include "polygon.h"
-#include "segwit_addr.h"
 #include "solana.h"
+#endif
 
 void s_memcpy(uint8_t *dst,
+              uint32_t dst_size,
               const uint8_t *src,
               uint32_t size,
               uint64_t len,
               int64_t *offset) {
-  if (*offset == -1 || (*offset + len > size)) {
+  if (*offset == -1 || (*offset + len > size) || (len > dst_size)) {
     *offset = -1;
     return;
   }
@@ -146,7 +148,7 @@ void bech32_addr_encode(char *output,
   uint8_t data[65] = {0};
   size_t datalen = 0;
   convert_bits(data, &datalen, 5, address_bytes, byte_len, 8, 1);
-  bech32_encode(output, hrp, data, datalen);
+  bech32_encode(output, hrp, data, datalen, BECH32_ENCODING_BECH32);
 }
 
 FUNC_RETURN_CODES hd_path_array_to_string(const uint32_t *path,

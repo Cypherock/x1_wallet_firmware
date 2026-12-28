@@ -40,6 +40,7 @@
 /// BTC TEST coin index
 #define BTC_TEST (BITCOIN + 0x01)
 
+#ifndef BTC_ONLY_BUILD
 /// LITECOIN coin index
 #define LITCOIN (BITCOIN + 0x02)
 #define LTC_COIN_VERSION 0x00000000
@@ -61,7 +62,7 @@
 
 /// SOLANA coin index
 #define SOLANA (BITCOIN + 0x1F5)
-
+#endif
 /// NATIVE SEGWIT purpose id
 #define NATIVE_SEGWIT 0x80000054
 
@@ -71,6 +72,7 @@
 typedef enum Coin_Type {
   COIN_TYPE_BITCOIN = 0x01,
   COIN_TYPE_BTC_TEST = 0x02,
+#ifndef BTC_ONLY_BUILD
   COIN_TYPE_LITECOIN = 0x03,
   COIN_TYPE_DOGE = 0x04,
   COIN_TYPE_DASH = 0x05,
@@ -85,6 +87,7 @@ typedef enum Coin_Type {
   COIN_TYPE_HARMONY = 0x0E,
   COIN_TYPE_ETHEREUM_CLASSIC = 0x0f,
   COIN_TYPE_ARBITRUM = 0x10,
+#endif
 } Coin_Type;
 
 #pragma pack(push, 1)
@@ -230,6 +233,7 @@ static inline bool is_non_hardened(uint32_t x) {
  * @details
  *
  * @param [out] dst         Destination address.
+ * @param [in] dst_size     Size of the destination buffer.
  * @param [in] src          Source address.
  * @param [in] size         Size of the source array.
  * @param [in] len          No of bytes to be copied.
@@ -244,6 +248,7 @@ static inline bool is_non_hardened(uint32_t x) {
  * @note
  */
 void s_memcpy(uint8_t *dst,
+              uint32_t dst_size,
               const uint8_t *src,
               uint32_t size,
               uint64_t len,

@@ -63,7 +63,9 @@
 
 #include "evm_txn_helpers.h"
 
+#include "constant_texts.h"
 #include "eip1159.h"
+#include "eth_app.h"
 #include "evm_helpers.h"
 #include "evm_priv.h"
 #include "int-util.h"
@@ -153,7 +155,12 @@ static bool evm_parse_legacy(const uint8_t *data,
   if (type != STRING)
     return false;
   utxn_ptr->nonce_size[0] = CY_MAX(1, item_bytes_len);
-  s_memcpy(utxn_ptr->nonce, data, data_size, item_bytes_len, &offset);
+  s_memcpy(utxn_ptr->nonce,
+           sizeof(utxn_ptr->nonce),
+           data,
+           data_size,
+           item_bytes_len,
+           &offset);
 
   // gas price
   item_bytes_len =
@@ -162,7 +169,12 @@ static bool evm_parse_legacy(const uint8_t *data,
   if (type != STRING)
     return false;
   utxn_ptr->gas_price_size[0] = CY_MAX(1, item_bytes_len);
-  s_memcpy(utxn_ptr->gas_price, data, data_size, item_bytes_len, &offset);
+  s_memcpy(utxn_ptr->gas_price,
+           sizeof(utxn_ptr->gas_price),
+           data,
+           data_size,
+           item_bytes_len,
+           &offset);
 
   // gas limit
   item_bytes_len =
@@ -171,7 +183,12 @@ static bool evm_parse_legacy(const uint8_t *data,
   if (type != STRING)
     return false;
   utxn_ptr->gas_limit_size[0] = CY_MAX(1, item_bytes_len);
-  s_memcpy(utxn_ptr->gas_limit, data, data_size, item_bytes_len, &offset);
+  s_memcpy(utxn_ptr->gas_limit,
+           sizeof(utxn_ptr->gas_limit),
+           data,
+           data_size,
+           item_bytes_len,
+           &offset);
 
   // to address
   item_bytes_len =
@@ -179,7 +196,12 @@ static bool evm_parse_legacy(const uint8_t *data,
   offset += decoded_len;
   if (type != STRING)
     return false;
-  s_memcpy(utxn_ptr->to_address, data, data_size, item_bytes_len, &offset);
+  s_memcpy(utxn_ptr->to_address,
+           sizeof(utxn_ptr->to_address),
+           data,
+           data_size,
+           item_bytes_len,
+           &offset);
 
   // value
   item_bytes_len =
@@ -188,7 +210,12 @@ static bool evm_parse_legacy(const uint8_t *data,
   if (type != STRING)
     return false;
   utxn_ptr->value_size[0] = CY_MAX(1, item_bytes_len);
-  s_memcpy(utxn_ptr->value, data, data_size, item_bytes_len, &offset);
+  s_memcpy(utxn_ptr->value,
+           sizeof(utxn_ptr->value),
+           data,
+           data_size,
+           item_bytes_len,
+           &offset);
 
   // data
   item_bytes_len =
@@ -207,7 +234,12 @@ static bool evm_parse_legacy(const uint8_t *data,
   if (type != STRING)
     return false;
   utxn_ptr->chain_id_size[0] = CY_MAX(1, item_bytes_len);
-  s_memcpy(utxn_ptr->chain_id, data, data_size, item_bytes_len, &offset);
+  s_memcpy(utxn_ptr->chain_id,
+           sizeof(utxn_ptr->chain_id),
+           data,
+           data_size,
+           item_bytes_len,
+           &offset);
 
   // r: Should be dummy (i.e. 0); no storage needed
   item_bytes_len =
@@ -238,7 +270,130 @@ static EVM_TRANSACTION_TYPE evm_decode_transaction_type(
   }
 
   uint32_t function_tag = U32_READ_BE_ARRAY(txn_context->transaction_info.data);
+
+  if (ETH_CHAIN_ID_MAINNET == g_evm_app->chain_id) {
+    const evm_unsigned_txn *utxn = &txn_context->transaction_info;
+    const bool value_is_zero = is_zero(utxn->value, utxn->value_size[0]);
+
+    // stake(uint64 source), payable: upper 24 bytes of source must be zero
+    if (EVM_stake_TAG == function_tag &&
+        (EVM_FUNC_SIGNATURE_LENGTH +
+         EVM_stake_NUM_ARGS * EVM_FUNC_PARAM_BLOCK_LENGTH) == utxn->data_size &&
+        0 == memcmp(utxn->to_address,
+                    EVM_everstake_POOL_ADDRESS,
+                    EVM_ADDRESS_LENGTH) &&
+        !value_is_zero && is_zero(&utxn->data[4], 24)) {
+      return EVM_TXN_STAKE;
+    }
+
+    // unstake(uint256 amount, uint16 interchangeNum, uint64 source):
+    // interchangeNum upper 30 bytes and source upper 24 bytes must be zero
+    if (EVM_unstake_TAG == function_tag &&
+        (EVM_FUNC_SIGNATURE_LENGTH +
+         EVM_unstake_NUM_ARGS * EVM_FUNC_PARAM_BLOCK_LENGTH) ==
+            utxn->data_size &&
+        0 == memcmp(utxn->to_address,
+                    EVM_everstake_POOL_ADDRESS,
+                    EVM_ADDRESS_LENGTH) &&
+        value_is_zero && is_zero(&utxn->data[36], 30) &&
+        is_zero(&utxn->data[68], 24)) {
+      return EVM_TXN_UNSTAKE;
+    }
+
+    // claimWithdrawRequest(): no arguments
+    if (EVM_claimWithdrawRequest_TAG == function_tag &&
+        (EVM_FUNC_SIGNATURE_LENGTH +
+         EVM_claimWithdrawRequest_NUM_ARGS * EVM_FUNC_PARAM_BLOCK_LENGTH) ==
+            utxn->data_size &&
+        0 == memcmp(utxn->to_address,
+                    EVM_everstake_TREASURY_ADDRESS,
+                    EVM_ADDRESS_LENGTH) &&
+        value_is_zero) {
+      return EVM_TXN_CLAIM_UNSTAKED;
+    }
+
+    // approve(address spender, uint256 amount)
+    if (EVM_approve_TAG == function_tag &&
+        (EVM_FUNC_SIGNATURE_LENGTH +
+         EVM_approve_NUM_ARGS * EVM_FUNC_PARAM_BLOCK_LENGTH) ==
+            utxn->data_size &&
+        0 == memcmp(
+                 utxn->to_address, EVM_pol_TOKEN_ADDRESS, EVM_ADDRESS_LENGTH) &&
+        value_is_zero && is_zero(&utxn->data[4], 12) &&
+        0 == memcmp(&utxn->data[16],
+                    EVM_pol_STAKE_MANAGER_ADDRESS,
+                    EVM_ADDRESS_LENGTH)) {
+      return EVM_TXN_POL_APPROVE;
+    }
+
+    // buyVoucherPOL(uint256 amount, uint256 minSharesToMint): amount must be
+    // below 2^96 so that it fits the display buffer
+    if (EVM_buyVoucherPOL_TAG == function_tag &&
+        (EVM_FUNC_SIGNATURE_LENGTH +
+         EVM_buyVoucherPOL_NUM_ARGS * EVM_FUNC_PARAM_BLOCK_LENGTH) ==
+            utxn->data_size &&
+        0 == memcmp(utxn->to_address,
+                    EVM_everstake_POL_VALIDATOR_ADDRESS,
+                    EVM_ADDRESS_LENGTH) &&
+        value_is_zero && is_zero(&utxn->data[4], 20)) {
+      return EVM_TXN_POL_STAKE;
+    }
+
+    // sellVoucher_newPOL(uint256 claimAmount, uint256 maximumSharesToBurn):
+    // claimAmount must be below 2^96 so that it fits the display buffer
+    if (EVM_sellVoucher_newPOL_TAG == function_tag &&
+        (EVM_FUNC_SIGNATURE_LENGTH +
+         EVM_sellVoucher_newPOL_NUM_ARGS * EVM_FUNC_PARAM_BLOCK_LENGTH) ==
+            utxn->data_size &&
+        0 == memcmp(utxn->to_address,
+                    EVM_everstake_POL_VALIDATOR_ADDRESS,
+                    EVM_ADDRESS_LENGTH) &&
+        value_is_zero && is_zero(&utxn->data[4], 20)) {
+      return EVM_TXN_POL_UNSTAKE;
+    }
+
+    // unstakeClaimTokens_newPOL(uint256 unbondNonce)
+    if (EVM_unstakeClaimTokens_newPOL_TAG == function_tag &&
+        (EVM_FUNC_SIGNATURE_LENGTH + EVM_unstakeClaimTokens_newPOL_NUM_ARGS *
+                                         EVM_FUNC_PARAM_BLOCK_LENGTH) ==
+            utxn->data_size &&
+        0 == memcmp(utxn->to_address,
+                    EVM_everstake_POL_VALIDATOR_ADDRESS,
+                    EVM_ADDRESS_LENGTH) &&
+        value_is_zero) {
+      return EVM_TXN_POL_CLAIM_UNSTAKED;
+    }
+
+    // withdrawRewardsPOL(): no arguments
+    if (EVM_withdrawRewardsPOL_TAG == function_tag &&
+        (EVM_FUNC_SIGNATURE_LENGTH +
+         EVM_withdrawRewardsPOL_NUM_ARGS * EVM_FUNC_PARAM_BLOCK_LENGTH) ==
+            utxn->data_size &&
+        0 == memcmp(utxn->to_address,
+                    EVM_everstake_POL_VALIDATOR_ADDRESS,
+                    EVM_ADDRESS_LENGTH) &&
+        value_is_zero) {
+      return EVM_TXN_POL_CLAIM_REWARDS;
+    }
+
+    // restakePOL(): no arguments
+    if (EVM_restakePOL_TAG == function_tag &&
+        (EVM_FUNC_SIGNATURE_LENGTH +
+         EVM_restakePOL_NUM_ARGS * EVM_FUNC_PARAM_BLOCK_LENGTH) ==
+            utxn->data_size &&
+        0 == memcmp(utxn->to_address,
+                    EVM_everstake_POL_VALIDATOR_ADDRESS,
+                    EVM_ADDRESS_LENGTH) &&
+        value_is_zero) {
+      return EVM_TXN_POL_RESTAKE;
+    }
+  }
+
   if (EVM_transfer_TAG == function_tag &&
+      /* transfer(address,uint256) 4-byte selector plus
+       two 32-byte ABI-encoded parameters (address, amount) = 68 bytes */
+      (EVM_FUNC_SIGNATURE_LENGTH + 2 * EVM_FUNC_PARAM_BLOCK_LENGTH) ==
+          txn_context->transaction_info.data_size &&
       g_evm_app->is_token_whitelisted(txn_context->transaction_info.to_address,
                                       &txn_context->contract)) {
     return EVM_TXN_TOKEN_TRANSFER_FUNC;
@@ -397,8 +552,14 @@ uint8_t evm_get_decimal(const evm_txn_context_t *txn_context) {
 }
 
 const char *evm_get_asset_symbol(const evm_txn_context_t *txn_context) {
-  if (EVM_TXN_TOKEN_TRANSFER_FUNC == txn_context->txn_type) {
-    return txn_context->contract->symbol;
+  switch (txn_context->txn_type) {
+    case EVM_TXN_TOKEN_TRANSFER_FUNC:
+      return txn_context->contract->symbol;
+    case EVM_TXN_POL_APPROVE:
+    case EVM_TXN_POL_STAKE:
+    case EVM_TXN_POL_UNSTAKE:
+      return ui_text_pol;
+    default:
+      return g_evm_app->lunit_name;
   }
-  return g_evm_app->lunit_name;
 }

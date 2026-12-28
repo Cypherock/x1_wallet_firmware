@@ -39,6 +39,16 @@
 #define UI_TEXT_TXN_FEE "Transaction fee"
 #define UI_TEXT_SEND_TXN_FEE "%s %s"
 #define UI_TEXT_VERIFY_AMOUNT "Verify amount\n%s\n%s"
+#define UI_TEXT_VERIFY_STAKE_AMOUNT                                            \
+  "Verify stake amount\n(incl. rent reserve)\n%s\n%s"
+#define UI_TEXT_DEACTIVATE_STAKE_EXPLAINER                                     \
+  "Each time you stake, a new stake account is created to hold it. "           \
+  "Deactivating starts a cooldown before you can withdraw to your wallet. "    \
+  "Based on the amount you entered, this will deactivate %d stake account(s)."
+#define UI_TEXT_VERIFY_SPLIT_AMOUNT                                            \
+  "%s %s moves into your new stake account as part of a split, funding its "   \
+  "rent-exempt reserve."
+#define UI_TEXT_VERIFY_WITHDRAW_AMOUNT "%s %s"
 #define UI_TEXT_PAIRING_TAP_CARD "Tap Card #%d to pair"
 #define UI_TEXT_WALLET_LOCKED_WAIT_MSG "%s is currently locked\nWait for %d %s"
 #define UI_TEXT_PIN_INS1 "In next step you can setup an alphanumeric PIN for %s"
@@ -66,9 +76,13 @@
 #define UI_TEXT_VERIFY_MEMO_HASH "Verify Memo Hash\n%s"
 #define UI_TEXT_CALLDATA "Calldata"
 
+#define UI_TEXT_MULTI_COIN "Multi"
+#define UI_TEXT_BTC_ONLY "Bitcoin-only"
+
 // canton
 #define UI_TEXT_SIGN_TOPOLOGY_TXN_PROMPT                                       \
   "Sign topology transaction on %s from %s"
+#define UI_TEXT_SIGN_TXN_EXTERNAL_PROMPT "Sign transaction on %s from %s"
 #define UI_TEXT_VERIFY_PARTY_ID "Verify PartyId"
 #define UI_TEXT_SENDER_PARTY_ID "Sender PartyId"
 #define UI_TEXT_RECEIVER_PARTY_ID "Receiver PartyId"
@@ -79,6 +93,7 @@
 #define UI_TEXT_EXPIRY "Expiry"
 #define UI_TEXT_VERIFY_INSTRUMENT_ID "Verify Token/Instrument ID"
 #define UI_TEXT_VERIFY_INSTRUMENT_ADMIN "Verify Token/Instrument Admin"
+#define UI_TEXT_NAMESPACE "Namespace"
 
 // product hash
 extern const char *product_hash;
@@ -141,7 +156,7 @@ extern const char *ui_text_regulatory_info[];
 
 // Version info text
 #define UI_TEXT_CARD_VERSION "Card Version\n%d.%d.%d-%s"
-#define UI_TEXT_FIRMWARE_VERSION "Firmware Version\n%d.%d.%d-%s"
+#define UI_TEXT_FIRMWARE_VERSION "Firmware Version\n%s %d.%d.%d-%s"
 #define UI_TEXT_BOOTLOADER_VERSION "Bootloader Version\n%d.%d.%d"
 
 // Factory reset text
@@ -194,7 +209,7 @@ extern const char *ui_text_onboarding[];
 extern const char *ui_text_onboarding_complete;
 
 // Firmware update text
-#define FIRMWARE_UPDATE_CONFIRMATION "Update firmware to version %d.%d.%d"
+#define FIRMWARE_UPDATE_CONFIRMATION "Update firmware to %s version %d.%d.%d"
 
 extern const char *ui_text_verification_is_now_complete_messages[];
 
@@ -287,6 +302,10 @@ extern const char *ui_text_confirm_passphrase;
 extern const char *ui_text_receive_on;
 extern const char *ui_text_verify_address;
 extern const char *ui_text_verify_amount;
+extern const char *ui_text_verify_everstake_validator;
+extern const char *ui_text_deactivate_solana_staking;
+extern const char *ui_text_verify_split_amount;
+extern const char *ui_text_verify_withdraw_amount;
 extern const char *ui_text_verify_contract;
 extern const char *ui_text_unverified_contract;
 extern const char *ui_text_verify_token_address;
@@ -431,6 +450,20 @@ extern const char *ui_text_principal_id;
 extern const char *ui_text_account_id;
 extern const char *ui_text_verify_principal_id;
 extern const char *ui_text_verify_account_id;
+
+// EVM staking
+extern const char *ui_text_stake_eth_everstake;
+extern const char *ui_text_unstake_eth_everstake;
+extern const char *ui_text_claim_unstaked_eth_everstake;
+extern const char *ui_text_approve_pol_staking;
+extern const char *ui_text_stake_pol_everstake;
+extern const char *ui_text_unstake_pol_everstake;
+extern const char *ui_text_claim_unstaked_pol_everstake;
+extern const char *ui_text_claim_rewards_pol_everstake;
+extern const char *ui_text_restake_pol_everstake;
+extern const char *ui_text_unlimited_approval;
+extern const char *ui_text_infinite;
+extern const char *ui_text_pol;
 
 // Cardano
 extern const char *ui_text_stake_address;
