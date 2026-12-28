@@ -123,6 +123,50 @@ static bool get_base_type_name(const char *name, char *base, size_t size) {
   return true;
 }
 
+/**
+ * Field and struct names are hashed into encodeType as written, joined by
+ * "(", ",", " " and ")". A name holding any of those could make one field on
+ * screen stand for several fields of the signed type, so names must be plain
+ * identifiers. Struct names may also hold ':' (e.g. "Example:Transfer").
+ */
+static bool is_identifier(const char *name, bool is_struct_name) {
+  if (NULL == name || '\0' == name[0] || ('0' <= name[0] && '9' >= name[0])) {
+    return false;
+  }
+  for (const char *c = name; '\0' != *c; c++) {
+    if (!(('a' <= *c && 'z' >= *c) || ('A' <= *c && 'Z' >= *c) ||
+          ('0' <= *c && '9' >= *c) || '_' == *c || '$' == *c ||
+          (is_struct_name && ':' == *c))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// "Base[]", "Base[N]" or nested ("Base[][N]") with an identifier base
+static bool is_array_type_name(const char *name) {
+  char base[EIP712_MAX_TYPE_NAME] = {0};
+  if (!get_base_type_name(name, base, sizeof(base)) ||
+      !(is_primitive_type_name(base) || is_identifier(base, true))) {
+    return false;
+  }
+  const char *c = name + strlen(base);
+  if ('[' != *c) {
+    return false;
+  }
+  while ('[' == *c) {
+    c++;
+    while ('0' <= *c && '9' >= *c) {
+      c++;
+    }
+    if (']' != *c) {
+      return false;
+    }
+    c++;
+  }
+  return '\0' == *c;
+}
+
 static bool validate_leaf(const evm_sign_typed_data_node_t *node) {
   if (NULL == node->data || 0 != node->children_count) {
     return false;
@@ -177,13 +221,14 @@ static bool validate_node(const evm_sign_typed_data_node_t *node) {
   switch (node->type) {
     case EVM_EIP_712_DATA_TYPE_STRUCT: {
       if (is_primitive_type_name(node->struct_name) ||
-          NULL != strchr(node->struct_name, '[') || NULL == node->type_hash ||
+          !is_identifier(node->struct_name, true) || NULL == node->type_hash ||
           EIP712_TYPE_HASH_SIZE != node->type_hash->size ||
           node->size != node->children_count) {
         return false;
       }
       for (pb_size_t i = 0; i < node->children_count; i++) {
-        if (!validate_node(&node->children[i])) {
+        if (!is_identifier(node->children[i].name, false) ||
+            !validate_node(&node->children[i])) {
           return false;
         }
       }
@@ -194,7 +239,7 @@ static bool validate_node(const evm_sign_typed_data_node_t *node) {
       // the host currently sends arrays of primitives (and nested arrays)
       // without elements; they are hashed as empty arrays as before
       if (0 == node->children_count) {
-        return NULL != strchr(node->struct_name, '[');
+        return is_array_type_name(node->struct_name);
       }
       char base[EIP712_MAX_TYPE_NAME] = {0};
       bool is_fixed = false;
