@@ -74,6 +74,7 @@ file(GLOB_RECURSE ICP_APP_SOURCES "apps/icp_app/*.*")
 file(GLOB_RECURSE STELLAR_APP_SOURCES "apps/stellar_app/*.*")
 file(GLOB_RECURSE CANTON_APP_SOURCES "apps/canton_app/*.*")
 file(GLOB_RECURSE SIA_APP_SOURCES "apps/sia_app/*.*")
+file(GLOB_RECURSE CARDANO_APP_SOURCES "apps/cardano_app/*.*")
 
 # Define sources from common/coin_support that are specific to non-BTC builds
 set(COMMON_NON_BTC_SOURCES "")
@@ -126,7 +127,8 @@ ELSE()
         ${CONSTELLATION_APP_SOURCE}
         ${STELLAR_APP_SOURCES}
         ${CANTON_APP_SOURCES}
-        ${SIA_APP_SOURCES})
+        ${SIA_APP_SOURCES}
+        ${CARDANO_APP_SOURCES})
 ENDIF(BTC_ONLY)
 
 IF(UNIT_TESTS_SWITCH)
