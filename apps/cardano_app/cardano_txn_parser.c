@@ -98,7 +98,8 @@ static bool parse_address(const cbor_item_t *item, cardano_output *out) {
          1 == bech32_encode((char *)out->receiver_addr,
                             PAYMENT_BECH32_PREFIX,
                             addr_5bit,
-                            addr_5bit_len);
+                            addr_5bit_len,
+                            BECH32_ENCODING_BECH32);
 }
 
 static bool parse_outputs(const cbor_item_t *value, cardano_parsed_info *out) {

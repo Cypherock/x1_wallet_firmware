@@ -217,7 +217,8 @@ bool get_stake_addr(const uint8_t stake_pub_key[CARDANO_PUBLIC_KEY_SIZE],
   return 1 == bech32_encode((char *)out_stake_addr,
                             STAKE_BECH32_PREFIX,
                             raw_stake_addr_5bit,
-                            raw_stake_addr_5bit_len);
+                            raw_stake_addr_5bit_len,
+                            BECH32_ENCODING_BECH32);
 }
 
 bool get_payment_addr(const uint8_t stake_pub_key[CARDANO_PUBLIC_KEY_SIZE],
@@ -254,7 +255,8 @@ bool get_payment_addr(const uint8_t stake_pub_key[CARDANO_PUBLIC_KEY_SIZE],
   return 1 == bech32_encode((char *)out_payment_addr,
                             PAYMENT_BECH32_PREFIX,
                             payment_addr_5bit,
-                            payment_addr_5bit_len);
+                            payment_addr_5bit_len,
+                            BECH32_ENCODING_BECH32);
 }
 
 double ada_from_lovelace(const uint64_t lovelace) {
