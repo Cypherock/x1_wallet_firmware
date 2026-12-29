@@ -92,3 +92,11 @@ message SigningPublicKey {
   // The key specification that was used to generate the key pair
   SigningKeySpec key_spec = 6;
 }
+
+message SigningKeysWithThreshold {
+  // the designated signing keys
+  repeated SigningPublicKey keys = 1;
+
+  // the authorization threshold
+  uint32 threshold = 2;
+}
