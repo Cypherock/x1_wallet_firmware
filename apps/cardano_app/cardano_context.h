@@ -59,13 +59,13 @@
 #define CARDANO_NETWORK_ID CARDANO_NETWORK_ID_TESTNET
 
 #if CARDANO_NETWORK_ID == CARDANO_NETWORK_ID_MAINNET
-    #define STAKE_BECH32_PREFIX "stake"
-    #define PAYMENT_BECH32_PREFIX "addr"
+#define STAKE_BECH32_PREFIX "stake"
+#define PAYMENT_BECH32_PREFIX "addr"
 #elif CARDANO_NETWORK_ID == CARDANO_NETWORK_ID_TESTNET
-    #define STAKE_BECH32_PREFIX "stake_test"
-    #define PAYMENT_BECH32_PREFIX "addr_test"
+#define STAKE_BECH32_PREFIX "stake_test"
+#define PAYMENT_BECH32_PREFIX "addr_test"
 #else
-    #error "CARDANO_NETWORK_ID must be MAINNET or TESTNET"
+#error "CARDANO_NETWORK_ID must be MAINNET or TESTNET"
 #endif
 
 /*****************************************************************************

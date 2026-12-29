@@ -70,9 +70,9 @@
 
 #include "blake2b.h"
 #include "cardano/get_public_key.pb.h"
+#include "cardano_api.h"
 #include "cardano_context.h"
 #include "cardano_priv.h"
-#include "cardano_api.h"
 #include "coin_utils.h"
 #include "memzero.h"
 #include "reconstruct_wallet_flow.h"
@@ -278,8 +278,9 @@ bool cardano_reconstruct_secret(const uint8_t *wallet_id,
         wallet_id, secret_out, cardano_send_error);
   } else {
     uint8_t seed[64] = {0};
-    status = reconstruct_seed(wallet_id, seed, cardano_send_error) &&
-             1 == secret_from_seed_cardano_ledger(seed, sizeof(seed), secret_out);
+    status =
+        reconstruct_seed(wallet_id, seed, cardano_send_error) &&
+        1 == secret_from_seed_cardano_ledger(seed, sizeof(seed), secret_out);
     memzero(seed, sizeof(seed));
   }
 
