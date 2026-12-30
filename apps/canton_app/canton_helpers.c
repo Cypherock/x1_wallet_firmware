@@ -216,6 +216,18 @@ bool canton_check_topology_txn_fields(const uint8_t *payload,
                          CANTON_TOPOLOGY_PB_MAX_DEPTH);
 }
 
+bool canton_check_topology_txn_v31_fields(const uint8_t *payload,
+                                          uint32_t payload_size) {
+  // only the field addresses of the layout are used
+  static const canton_topology_transaction_v31_t layout =
+      CANTON_TOPOLOGY_TRANSACTION_V31_INIT_ZERO;
+  return pb_check_strict(payload,
+                         payload_size,
+                         CANTON_TOPOLOGY_TRANSACTION_V31_FIELDS,
+                         &layout,
+                         CANTON_TOPOLOGY_PB_MAX_DEPTH);
+}
+
 bool get_party_id(const uint8_t *public_key, char *party_id) {
   if (!public_key || !party_id) {
     return false;

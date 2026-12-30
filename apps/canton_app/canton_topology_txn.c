@@ -61,7 +61,9 @@
  * INCLUDES
  *****************************************************************************/
 
+#include <pb_decode.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "canton/canton_topology_txn.pb.h"
 #include "canton/sign_topology_txn.pb.h"
@@ -85,6 +87,14 @@
 /*****************************************************************************
  * PRIVATE MACROS AND DEFINES
  *****************************************************************************/
+// Serialization versions of the topology txn supported by the device
+#define CANTON_TOPOLOGY_TXN_VERSION_30 30
+#define CANTON_TOPOLOGY_TXN_VERSION_31 31
+
+// Field tags of the versioned message (com.digitalasset.canton.version.
+// UntypedVersionedMessage) that wraps the topology txn
+#define CANTON_VERSIONED_MESSAGE_DATA_TAG 1
+#define CANTON_VERSIONED_MESSAGE_VERSION_TAG 2
 
 /*****************************************************************************
  * PRIVATE TYPEDEFS
@@ -149,6 +159,53 @@ static bool validate_request_data(
  * @retval false If any of the validation or user confirmation was negative
  */
 static bool handle_initiate_query(const canton_query_t *query);
+
+/**
+ * @brief Splits the versioned message into the serialized topology txn and its
+ * serialization version.
+ * @details Only the canonical form is accepted, i.e. the data field followed by
+ * the version field and nothing else.
+ *
+ * @param message Serialized versioned message
+ * @param message_size Size of the serialized versioned message
+ * @param txn Set to the start of the topology txn inside the message
+ * @param txn_size Set to the size of the topology txn
+ * @param version Set to the serialization version of the topology txn
+ *
+ * @return bool Indicating if the message was split successfully
+ */
+static bool parse_versioned_message(const uint8_t *message,
+                                    uint32_t message_size,
+                                    const uint8_t **txn,
+                                    uint32_t *txn_size,
+                                    uint32_t *version);
+
+/**
+ * @brief Decodes a v31 topology txn into the v30 structure.
+ * @details The two versions differ only in the PartyToParticipant mapping. The
+ * function ensures that the hosting state, which has no v30 counterpart, is
+ * active.
+ *
+ * @param txn Serialized v31 topology txn
+ * @param txn_size Size of the serialized topology txn
+ * @param proposal Reference to the structure to be populated
+ *
+ * @return bool Indicating if the txn is valid and was decoded successfully
+ */
+static bool decode_v31_txn(
+    const uint8_t *txn,
+    uint32_t txn_size,
+    canton_generate_transaction_request_proposal_t *proposal);
+
+/**
+ * @brief Checks that a signing key is declared as an ED25519 key serialized as
+ * X.509 SubjectPublicKeyInfo, the only type of key the device can hold.
+ *
+ * @param key Signing key present in the topology txn
+ *
+ * @return bool Indicating if the declared type of the key is valid
+ */
+static bool is_ed25519_signing_key(const canton_signing_public_key_t *key);
 
 /**
  * @brief Receives unsigned txn from the host. If reception is successful, it
@@ -269,6 +326,110 @@ static bool handle_initiate_query(const canton_query_t *query) {
   return true;
 }
 
+static bool parse_versioned_message(const uint8_t *message,
+                                    uint32_t message_size,
+                                    const uint8_t **txn,
+                                    uint32_t *txn_size,
+                                    uint32_t *version) {
+  pb_istream_t stream = pb_istream_from_buffer(message, message_size);
+  pb_wire_type_t wire_type = PB_WT_VARINT;
+  uint32_t tag = 0;
+  bool eof = false;
+
+  if (!pb_decode_tag(&stream, &wire_type, &tag, &eof) ||
+      tag != CANTON_VERSIONED_MESSAGE_DATA_TAG || wire_type != PB_WT_STRING ||
+      !pb_decode_varint32(&stream, txn_size) || *txn_size > stream.bytes_left) {
+    return false;
+  }
+
+  *txn = message + (message_size - stream.bytes_left);
+
+  return pb_read(&stream, NULL, *txn_size) &&
+         pb_decode_tag(&stream, &wire_type, &tag, &eof) &&
+         tag == CANTON_VERSIONED_MESSAGE_VERSION_TAG &&
+         wire_type == PB_WT_VARINT && pb_decode_varint32(&stream, version) &&
+         stream.bytes_left == 0;
+}
+
+static bool decode_v31_txn(
+    const uint8_t *txn,
+    uint32_t txn_size,
+    canton_generate_transaction_request_proposal_t *proposal) {
+  canton_topology_transaction_v31_t txn_v31 =
+      CANTON_TOPOLOGY_TRANSACTION_V31_INIT_ZERO;
+  // the received bytes are signed, so a field the decoder would skip must be
+  // rejected
+  if (!canton_check_topology_txn_v31_fields(txn, txn_size) ||
+      !decode_canton_serialized_data(txn,
+                                     txn_size,
+                                     CANTON_TOPOLOGY_TRANSACTION_V31_FIELDS,
+                                     &txn_v31,
+                                     sizeof(txn_v31))) {
+    return false;
+  }
+
+  proposal->operation = txn_v31.operation;
+  proposal->serial = txn_v31.serial;
+  proposal->has_mapping = txn_v31.has_mapping;
+
+  switch (txn_v31.mapping.which_mapping) {
+    case CANTON_TOPOLOGY_MAPPING_V31_NAMESPACE_DELEGATION_TAG: {
+      proposal->mapping.which_mapping =
+          CANTON_TOPOLOGY_MAPPING_NAMESPACE_DELEGATION_TAG;
+      proposal->mapping.namespace_delegation =
+          txn_v31.mapping.namespace_delegation;
+      break;
+    }
+
+    case CANTON_TOPOLOGY_MAPPING_V31_PARTY_TO_PARTICIPANT_TAG: {
+      const canton_party_to_participant_v31_t *src =
+          &txn_v31.mapping.party_to_participant;
+      canton_party_to_participant_t *dest =
+          &proposal->mapping.party_to_participant;
+
+      if (src->participants_count != 1 ||
+          src->participants[0].state !=
+              CANTON_PARTY_TO_PARTICIPANT_V31_HOSTING_PARTICIPANT_HOSTING_STATE_ACTIVE) {
+        return false;
+      }
+
+      proposal->mapping.which_mapping =
+          CANTON_TOPOLOGY_MAPPING_PARTY_TO_PARTICIPANT_TAG;
+      memzero(dest, sizeof(*dest));
+      memcpy(dest->party, src->party, sizeof(dest->party));
+      dest->threshold = src->threshold;
+      dest->participants_count = src->participants_count;
+      memcpy(dest->participants[0].participant_uid,
+             src->participants[0].participant_uid,
+             sizeof(dest->participants[0].participant_uid));
+      dest->participants[0].permission = src->participants[0].permission;
+      dest->has_party_signing_keys = src->has_party_signing_keys;
+      dest->party_signing_keys = src->party_signing_keys;
+      break;
+    }
+
+    case CANTON_TOPOLOGY_MAPPING_V31_PARTY_TO_KEY_MAPPING_TAG: {
+      proposal->mapping.which_mapping =
+          CANTON_TOPOLOGY_MAPPING_PARTY_TO_KEY_MAPPING_TAG;
+      proposal->mapping.party_to_key_mapping =
+          txn_v31.mapping.party_to_key_mapping;
+      break;
+    }
+
+    default: {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+static bool is_ed25519_signing_key(const canton_signing_public_key_t *key) {
+  return key->format ==
+             CANTON_CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO &&
+         key->key_spec == CANTON_SIGNING_KEY_SPEC_EC_CURVE25519;
+}
+
 static bool store_party_signing_key(const uint8_t *spki,
                                     const char *party,
                                     canton_unsigned_topology_txn *ut_txn) {
@@ -321,7 +482,8 @@ static bool validate_and_store_party_txn_proposal(
                           ERROR_DATA_FLOW_INVALID_DATA);
         return false;
       }
-      if (!namespace_delegation.has_target_key) {
+      if (!namespace_delegation.has_target_key ||
+          !is_ed25519_signing_key(&namespace_delegation.target_key)) {
         canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                           ERROR_DATA_FLOW_INVALID_DATA);
         return false;
@@ -398,8 +560,10 @@ static bool validate_and_store_party_txn_proposal(
         return false;
       }
 
+      // a party being onboarded to the participant can not transact yet
       if (party_to_participant.participants[0].permission !=
-          CANTON_PARTICIPANT_PERMISSION_CONFIRMATION) {
+              CANTON_PARTICIPANT_PERMISSION_CONFIRMATION ||
+          party_to_participant.participants[0].has_onboarding) {
         canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                           ERROR_DATA_FLOW_INVALID_DATA);
         return false;
@@ -419,6 +583,8 @@ static bool validate_and_store_party_txn_proposal(
       if (party_to_participant.has_party_signing_keys &&
           (1 != party_to_participant.party_signing_keys.threshold ||
            1 != party_to_participant.party_signing_keys.keys_count ||
+           !is_ed25519_signing_key(
+               &party_to_participant.party_signing_keys.keys[0]) ||
            !store_party_signing_key(
                party_to_participant.party_signing_keys.keys[0].public_key,
                party_to_participant.party,
@@ -434,7 +600,8 @@ static bool validate_and_store_party_txn_proposal(
       canton_party_to_key_mapping_t party_to_key_mapping =
           proposal->mapping.party_to_key_mapping;
       if (party_to_key_mapping.threshold != 1 ||
-          party_to_key_mapping.signing_keys_count != 1) {
+          party_to_key_mapping.signing_keys_count != 1 ||
+          !is_ed25519_signing_key(&party_to_key_mapping.signing_keys[0])) {
         canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                           ERROR_DATA_FLOW_INVALID_DATA);
         return false;
@@ -497,32 +664,30 @@ static bool parse_and_hash_party_txn_proposal(
     uint32_t serialized_txn_size,
     canton_unsigned_topology_txn *ut_txn,
     uint8_t *hash) {
-  // decode the proto serialized txn
+  const uint8_t *txn = NULL;
+  uint32_t txn_size = 0;
+  uint32_t version = 0;
+  bool decoded = false;
   canton_generate_transaction_request_proposal_t decoded_proposal =
       CANTON_GENERATE_TRANSACTION_REQUEST_PROPOSAL_INIT_ZERO;
-  // decode exactly the payload of the versioned wrapper that is signed
-  const uint8_t *payload = NULL;
-  uint32_t payload_size = 0;
-  if (!canton_get_versioned_message_data(
-          serialized_txn, serialized_txn_size, &payload, &payload_size) ||
-      0 == payload_size || UINT16_MAX < payload_size) {
-    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                      ERROR_DATA_FLOW_INVALID_DATA);
-    return false;
+
+  // decode the proto serialized txn as per its version
+  if (parse_versioned_message(
+          serialized_txn, serialized_txn_size, &txn, &txn_size, &version)) {
+    if (version == CANTON_TOPOLOGY_TXN_VERSION_30) {
+      decoded = canton_check_topology_txn_fields(txn, txn_size) &&
+                decode_canton_serialized_data(
+                    txn,
+                    txn_size,
+                    CANTON_GENERATE_TRANSACTION_REQUEST_PROPOSAL_FIELDS,
+                    &decoded_proposal,
+                    sizeof(decoded_proposal));
+    } else if (version == CANTON_TOPOLOGY_TXN_VERSION_31) {
+      decoded = decode_v31_txn(txn, txn_size, &decoded_proposal);
+    }
   }
-  // the received bytes are signed, so a field the decoder would skip must be
-  // rejected
-  if (!canton_check_topology_txn_fields(payload, payload_size)) {
-    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                      ERROR_DATA_FLOW_INVALID_DATA);
-    return false;
-  }
-  if (!decode_canton_serialized_data(
-          payload,
-          payload_size,
-          CANTON_GENERATE_TRANSACTION_REQUEST_PROPOSAL_FIELDS,
-          &decoded_proposal,
-          sizeof(decoded_proposal))) {
+
+  if (!decoded) {
     canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                       ERROR_DATA_FLOW_INVALID_DATA);
     return false;

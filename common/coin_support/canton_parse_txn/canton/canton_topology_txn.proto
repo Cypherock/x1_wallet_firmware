@@ -119,6 +119,34 @@ message PartyToParticipant {
   optional SigningKeysWithThreshold party_signing_keys = 6;
 }
 
+// Difference with PartyToParticipant (v30):
+// - party_signing_keys moved from field 6 to 4
+// - HostingParticipant has a hosting state in place of the onboarding flag
+// Ref: com.digitalasset.canton.protocol.v31.PartyToParticipant
+message PartyToParticipantV31 {
+  message HostingParticipant {
+    enum HostingState {
+      HOSTING_STATE_UNSPECIFIED = 0;
+      // the participant does not host the party yet
+      HOSTING_STATE_NOMINATED = 1;
+      HOSTING_STATE_FREEZING = 2;
+      // equivalent to the v30 onboarding flag
+      HOSTING_STATE_ONBOARDING = 3;
+      // the participant hosts the party
+      HOSTING_STATE_ACTIVE = 4;
+    }
+
+    string participant_uid = 1;
+    ParticipantPermission permission = 2;
+    HostingState state = 3;
+  }
+
+  string party = 1;
+  uint32 threshold = 2;
+  repeated HostingParticipant participants = 3;
+  optional SigningKeysWithThreshold party_signing_keys = 4;
+}
+
 message PartyToKeyMapping {
   // the party
   string party = 1;
@@ -136,6 +164,24 @@ message TopologyMapping {
     PartyToParticipant party_to_participant = 9;
     PartyToKeyMapping party_to_key_mapping = 16;
   }
+}
+
+// Difference with TopologyMapping (v30): uses PartyToParticipantV31
+message TopologyMappingV31 {
+  oneof mapping {
+    NamespaceDelegation namespace_delegation = 1;
+    PartyToParticipantV31 party_to_participant = 9;
+    PartyToKeyMapping party_to_key_mapping = 16;
+  }
+}
+
+// Ref: com.digitalasset.canton.protocol.v31.TopologyTransaction
+message TopologyTransactionV31 {
+  TopologyChangeOp operation = 1;
+
+  uint32 serial = 2;
+
+  optional TopologyMappingV31 mapping = 3;
 }
 
 message Synchronizer {

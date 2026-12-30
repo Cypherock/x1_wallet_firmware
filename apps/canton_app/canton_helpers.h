@@ -106,6 +106,16 @@ bool canton_check_topology_txn_fields(const uint8_t *payload,
                                       uint32_t payload_size);
 
 /**
+ * @brief Same as canton_check_topology_txn_fields, for the v31 layout.
+ *
+ * @param[in] payload Payload of the versioned topology transaction
+ * @param[in] payload_size Size of payload
+ * @return true if every field is known and appears at most once
+ */
+bool canton_check_topology_txn_v31_fields(const uint8_t *payload,
+                                          uint32_t payload_size);
+
+/**
  * @brief Generates the party id string from the public key.
  *
  * @param[in] public_key The public key

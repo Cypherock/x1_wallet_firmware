@@ -92,6 +92,22 @@ static bool wire_type_matches(pb_type_t type, pb_wire_type_t wire_type) {
   }
 }
 
+// reads a string field and rejects it if it holds a NUL: the decoded C string
+// would end there and hide the rest from any comparison or display
+static bool skip_string_without_nul(pb_istream_t *stream) {
+  pb_istream_t substream;
+  if (!pb_make_string_substream(stream, &substream)) {
+    return false;
+  }
+  while (substream.bytes_left > 0) {
+    pb_byte_t byte = 0;
+    if (!pb_read(&substream, &byte, 1) || 0 == byte) {
+      return false;
+    }
+  }
+  return pb_close_string_substream(stream, &substream);
+}
+
 static bool check_strict(pb_istream_t *stream,
                          const pb_msgdesc_t *fields,
                          const void *layout,
@@ -157,6 +173,10 @@ static bool check_strict(pb_istream_t *stream,
         return false;
       }
       if (!pb_close_string_substream(stream, &substream)) {
+        return false;
+      }
+    } else if (PB_LTYPE_STRING == PB_LTYPE(iter.type)) {
+      if (!skip_string_without_nul(stream)) {
         return false;
       }
     } else if (!pb_skip_field(stream, wire_type)) {

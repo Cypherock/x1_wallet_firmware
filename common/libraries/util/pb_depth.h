@@ -46,7 +46,8 @@ bool pb_check_depth(const pb_byte_t *buf,
  * pb_decode skips unknown fields and keeps the last of repeated singular
  * fields. When the received bytes themselves are hashed and signed, such
  * fields would be signed without being checked, while the receiver may
- * interpret them. Zero tags and trailing garbage are rejected as well.
+ * interpret them. Zero tags, trailing garbage and strings holding a NUL are
+ * rejected as well.
  *
  * @param buf Serialized message
  * @param size Size of buf
