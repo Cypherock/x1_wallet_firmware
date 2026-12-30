@@ -172,7 +172,13 @@ int solana_byte_array_to_unsigned_txn(uint8_t *byte_array,
   int error = 0;
   bool is_versioned = false;
 
-  if (byte_array_size > 0 && byte_array[0] == SOLANA_VERSIONED_MSG_PREFIX) {
+  // a set high bit marks a versioned message; only v0 (0x80) is parsed here.
+  // Any other version (e.g. v1, 0x81) has a different layout and would be
+  // shown as one transaction while the network executes another
+  if (byte_array_size > 0 &&
+      0 != (byte_array[0] & SOLANA_VERSIONED_MSG_PREFIX)) {
+    if (byte_array[0] != SOLANA_VERSIONED_MSG_PREFIX)
+      return SOL_V_UNSUPPORTED_VERSIONED_TXN;
     is_versioned = true;
     offset += 1;
   }
@@ -195,6 +201,15 @@ int solana_byte_array_to_unsigned_txn(uint8_t *byte_array,
     return error;
   if (utxn->account_addresses_count == 0)
     return SOL_D_MIN_LENGTH;
+  // the fee payer (first account) must be a writable signer, and the signer
+  // and read-only counts must fit in the account list
+  if (0 == utxn->required_signatures_count ||
+      utxn->required_signatures_count > utxn->account_addresses_count ||
+      utxn->read_only_accounts_require_signature_count >=
+          utxn->required_signatures_count ||
+      utxn->read_only_accounts_not_require_signature_count >
+          utxn->account_addresses_count - utxn->required_signatures_count)
+    return SOL_D_READ_SIZE_MISMATCH;
 
   utxn->account_addresses = byte_array + offset;
   offset += utxn->account_addresses_count * SOLANA_ACCOUNT_ADDRESS_LENGTH;
@@ -655,7 +670,8 @@ int solana_byte_array_to_unsigned_txn(uint8_t *byte_array,
       return SOL_V_UNSUPPORTED_VERSIONED_TXN;
   }
 
-  return ((offset <= byte_array_size) && (offset > 0))
+  // every signed byte must be parsed: trailing bytes are signed but not shown
+  return ((offset == byte_array_size) && (offset > 0))
              ? SOL_OK
              : SOL_D_READ_SIZE_MISMATCH;
 }
