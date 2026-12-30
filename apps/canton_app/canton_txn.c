@@ -186,6 +186,23 @@ static bool fetch_transaction_meta(canton_query_t *query);
 static bool fetch_valid_txn_node_seed(canton_query_t *query);
 
 /**
+ * @brief Fetches a serialized transaction node or input contract in chunks
+ *
+ * @param query Reference to an instance of canton_query_t for storing the
+ * transient chunks.
+ * @param is_txn_node true to fetch a transaction node, false to fetch an input
+ * contract
+ * @param data Reference to empty chunked data to be populated. To be released
+ * by the caller on success; it is left empty on failure
+ *
+ * @return bool Indicating if all the chunks are received. In case of failure, a
+ * corresponding error is sent to the host.
+ */
+static bool fetch_serialized_data(canton_query_t *query,
+                                  bool is_txn_node,
+                                  canton_chunked_data_t *data);
+
+/**
  * @brief Fetches each transaction node
  * @details The function will try to fetch and consequently decode and verify
  * each node by referring to the declared node count in canton_txn_context . The
@@ -443,6 +460,15 @@ static bool fetch_valid_txn_node_seed(canton_query_t *query) {
       return false;
     }
 
+    // seeds are hashed without a length prefix: any other size would let two
+    // different transactions have the same hash
+    if (SHA256_DIGEST_LENGTH !=
+        query->sign_txn.txn_node_seed.node_seed.seed.size) {
+      canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                        ERROR_DATA_FLOW_INVALID_DATA);
+      return false;
+    }
+
     memcpy(&canton_txn_context->unsigned_txn.txn_node_seeds[idx],
            &query->sign_txn.txn_node_seed.node_seed,
            sizeof(canton_node_seed_t));
@@ -453,91 +479,107 @@ static bool fetch_valid_txn_node_seed(canton_query_t *query) {
   return true;
 }
 
+static bool fetch_serialized_data(canton_query_t *query,
+                                  bool is_txn_node,
+                                  canton_chunked_data_t *data) {
+  const pb_size_t meta_tag =
+      is_txn_node ? CANTON_SIGN_TXN_REQUEST_TXN_NODE_META_TAG
+                  : CANTON_SIGN_TXN_REQUEST_META_INPUT_CONTRACT_META_TAG;
+  const pb_size_t data_tag =
+      is_txn_node ? CANTON_SIGN_TXN_REQUEST_TXN_NODE_TAG
+                  : CANTON_SIGN_TXN_REQUEST_META_INPUT_CONTRACT_TAG;
+
+  if (!canton_get_query(query, CANTON_QUERY_SIGN_TXN_TAG) ||
+      !check_which_request(query, meta_tag)) {
+    return false;
+  }
+
+  const uint32_t total_size =
+      is_txn_node
+          ? query->sign_txn.txn_node_meta.serialized_data_size
+          : query->sign_txn.meta_input_contract_meta.serialized_data_size;
+  if (0 == total_size) {
+    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+  send_response(
+      is_txn_node
+          ? CANTON_SIGN_TXN_RESPONSE_TXN_NODE_META_ACCEPTED_TAG
+          : CANTON_SIGN_TXN_RESPONSE_META_INPUT_CONTRACT_META_ACCEPTED_TAG);
+
+  canton_result_t response = init_canton_result(CANTON_RESULT_SIGN_TXN_TAG);
+  response.sign_txn.which_response =
+      is_txn_node ? CANTON_SIGN_TXN_RESPONSE_TXN_NODE_ACCEPTED_TAG
+                  : CANTON_SIGN_TXN_RESPONSE_META_INPUT_CONTRACT_ACCEPTED_TAG;
+  canton_sign_txn_serialized_data_accepted_t *accepted =
+      is_txn_node ? &response.sign_txn.txn_node_accepted
+                  : &response.sign_txn.meta_input_contract_accepted;
+  const canton_sign_txn_serialized_data_t *serialized_data =
+      is_txn_node ? &query->sign_txn.txn_node
+                  : &query->sign_txn.meta_input_contract;
+  const common_chunk_payload_t *payload = &serialized_data->chunk_payload;
+
+  while (1) {
+    if (!canton_get_query(query, CANTON_QUERY_SIGN_TXN_TAG) ||
+        !check_which_request(query, data_tag)) {
+      canton_chunked_data_release(data);
+      return false;
+    }
+
+    if (!serialized_data->has_chunk_payload ||
+        payload->chunk_index >= payload->total_chunks ||
+        payload->chunk.size > total_size - data->size) {
+      canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                        ERROR_DATA_FLOW_INVALID_DATA);
+      canton_chunked_data_release(data);
+      return false;
+    }
+
+    if (!canton_chunked_data_append(
+            data, payload->chunk.bytes, payload->chunk.size)) {
+      canton_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG,
+                        ERROR_DATA_FLOW_INVALID_DATA);
+      canton_chunked_data_release(data);
+      return false;
+    }
+
+    // Send chunk ack to host
+    accepted->has_chunk_ack = true;
+    accepted->chunk_ack.chunk_index = payload->chunk_index;
+    canton_send_result(&response);
+
+    if (0 == payload->remaining_size ||
+        payload->chunk_index + 1 == payload->total_chunks) {
+      break;
+    }
+  }
+
+  // make sure all chunks were received
+  if (data->size != total_size) {
+    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    canton_chunked_data_release(data);
+    return false;
+  }
+
+  return true;
+}
+
 static bool fetch_and_encode_valid_txn_node(canton_query_t *query) {
   for (int idx = 0; idx < canton_txn_context->unsigned_txn.txn_meta.nodes_count;
        idx++) {
-    if (!canton_get_query(query, CANTON_QUERY_SIGN_TXN_TAG) ||
-        !check_which_request(query,
-                             CANTON_SIGN_TXN_REQUEST_TXN_NODE_META_TAG)) {
-      return false;
-    }
-    uint32_t txn_node_total_size =
-        query->sign_txn.txn_node_meta.serialized_data_size;
-
-    if (txn_node_total_size == 0) {
-      canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                        ERROR_DATA_FLOW_INVALID_DATA);
-      return false;
-    }
-
-    send_response(CANTON_SIGN_TXN_RESPONSE_TXN_NODE_META_ACCEPTED_TAG);
-
-    uint8_t *txn_serialized_node = (uint8_t *)malloc(txn_node_total_size);
-    if (txn_serialized_node == NULL) {
-      canton_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG,
-                        ERROR_DATA_FLOW_INVALID_DATA);
-      return false;
-    }
-
-    uint32_t size = 0;
-    canton_result_t response = init_canton_result(CANTON_RESULT_SIGN_TXN_TAG);
-    const canton_sign_txn_serialized_data_t *txn_node_data =
-        &query->sign_txn.txn_node;
-    const common_chunk_payload_t *payload = &txn_node_data->chunk_payload;
-    const common_chunk_payload_chunk_t *chunk =
-        &txn_node_data->chunk_payload.chunk;
-
-    while (1) {
-      if (!canton_get_query(query, CANTON_QUERY_SIGN_TXN_TAG) ||
-          !check_which_request(query, CANTON_SIGN_TXN_REQUEST_TXN_NODE_TAG)) {
-        free(txn_serialized_node);
-        return false;
-      }
-
-      if (!txn_node_data->has_chunk_payload ||
-          payload->chunk_index >= payload->total_chunks ||
-          size + payload->chunk.size > txn_node_total_size) {
-        canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                          ERROR_DATA_FLOW_INVALID_DATA);
-        free(txn_serialized_node);
-        return false;
-      }
-
-      memcpy(&txn_serialized_node[size], chunk->bytes, chunk->size);
-      size += chunk->size;
-      // Send chunk ack to host
-      response.sign_txn.which_response =
-          CANTON_SIGN_TXN_RESPONSE_TXN_NODE_ACCEPTED_TAG;
-      response.sign_txn.txn_node_accepted.has_chunk_ack = true;
-      response.sign_txn.txn_node_accepted.chunk_ack.chunk_index =
-          payload->chunk_index;
-      canton_send_result(&response);
-
-      if (0 == payload->remaining_size ||
-          payload->chunk_index + 1 == payload->total_chunks) {
-        break;
-      }
-    }
-
-    // make sure all chunks were received
-    if (size != txn_node_total_size) {
-      canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                        ERROR_DATA_FLOW_INVALID_DATA);
-      free(txn_serialized_node);
+    canton_chunked_data_t data = {0};
+    if (!fetch_serialized_data(query, true, &data)) {
       return false;
     }
 
     if (!parse_and_hash_canton_txn_node(
-            txn_serialized_node,
-            txn_node_total_size,
-            &canton_txn_context->unsigned_txn.txn_node_hashes[idx])) {
+            &data, &canton_txn_context->unsigned_txn.txn_node_hashes[idx])) {
       canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                         ERROR_DATA_FLOW_INVALID_DATA);
-      free(txn_serialized_node);
       return false;
     }
-
-    free(txn_serialized_node);
   }
 
   return true;
@@ -583,92 +625,18 @@ static bool fetch_and_encode_valid_meta_input_contract(canton_query_t *query) {
   for (int idx = 0;
        idx < canton_txn_context->unsigned_txn.canton_meta.input_contracts_count;
        idx++) {
-    if (!canton_get_query(query, CANTON_QUERY_SIGN_TXN_TAG) ||
-        !check_which_request(
-            query, CANTON_SIGN_TXN_REQUEST_META_INPUT_CONTRACT_META_TAG)) {
-      return false;
-    }
-    uint32_t input_contract_total_size =
-        query->sign_txn.meta_input_contract_meta.serialized_data_size;
-
-    if (input_contract_total_size == 0) {
-      canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                        ERROR_DATA_FLOW_INVALID_DATA);
-      return false;
-    }
-
-    send_response(
-        CANTON_SIGN_TXN_RESPONSE_META_INPUT_CONTRACT_META_ACCEPTED_TAG);
-
-    uint8_t *txn_serialized_input_contract =
-        (uint8_t *)malloc(input_contract_total_size);
-    if (txn_serialized_input_contract == NULL) {
-      canton_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG,
-                        ERROR_DATA_FLOW_INVALID_DATA);
-      return false;
-    }
-
-    uint32_t size = 0;
-    canton_result_t response = init_canton_result(CANTON_RESULT_SIGN_TXN_TAG);
-    const canton_sign_txn_serialized_data_t *txn_input_contract_data =
-        &query->sign_txn.meta_input_contract;
-    const common_chunk_payload_t *payload =
-        &txn_input_contract_data->chunk_payload;
-    const common_chunk_payload_chunk_t *chunk =
-        &txn_input_contract_data->chunk_payload.chunk;
-
-    while (1) {
-      if (!canton_get_query(query, CANTON_QUERY_SIGN_TXN_TAG) ||
-          !check_which_request(
-              query, CANTON_SIGN_TXN_REQUEST_META_INPUT_CONTRACT_TAG)) {
-        free(txn_serialized_input_contract);
-        return false;
-      }
-
-      if (!txn_input_contract_data->has_chunk_payload ||
-          payload->chunk_index >= payload->total_chunks ||
-          size + payload->chunk.size > input_contract_total_size) {
-        canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                          ERROR_DATA_FLOW_INVALID_DATA);
-        free(txn_serialized_input_contract);
-        return false;
-      }
-
-      memcpy(&txn_serialized_input_contract[size], chunk->bytes, chunk->size);
-      size += chunk->size;
-      // Send chunk ack to host
-      response.sign_txn.which_response =
-          CANTON_SIGN_TXN_RESPONSE_META_INPUT_CONTRACT_ACCEPTED_TAG;
-      response.sign_txn.meta_input_contract_accepted.has_chunk_ack = true;
-      response.sign_txn.meta_input_contract_accepted.chunk_ack.chunk_index =
-          payload->chunk_index;
-      canton_send_result(&response);
-
-      if (0 == payload->remaining_size ||
-          payload->chunk_index + 1 == payload->total_chunks) {
-        break;
-      }
-    }
-
-    // make sure all chunks were received
-    if (size != input_contract_total_size) {
-      canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
-                        ERROR_DATA_FLOW_INVALID_DATA);
-      free(txn_serialized_input_contract);
+    canton_chunked_data_t data = {0};
+    if (!fetch_serialized_data(query, false, &data)) {
       return false;
     }
 
     if (!parse_and_hash_canton_metadata_input_contract(
-            txn_serialized_input_contract,
-            input_contract_total_size,
+            &data,
             &canton_txn_context->unsigned_txn.input_contract_hashes[idx])) {
       canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                         ERROR_DATA_FLOW_INVALID_DATA);
-      free(txn_serialized_input_contract);
       return false;
     }
-
-    free(txn_serialized_input_contract);
   }
   return true;
 }
