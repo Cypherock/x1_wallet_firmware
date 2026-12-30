@@ -998,6 +998,17 @@ static bool send_signature(solana_query_t *query,
     return false;
   }
 
+  // the device key must be the fee payer, i.e. the first signer
+  if (0 != memcmp(solana_txn_context->transaction_info.account_addresses,
+                  hdnode.public_key + 1,
+                  SOLANA_ACCOUNT_ADDRESS_LENGTH)) {
+    memzero(&hdnode, sizeof(hdnode));
+    memzero(seed, 64);
+    solana_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_INVALID_DATA);
+    return false;
+  }
+
   if (!solana_verify_stake_authorities(&solana_txn_context->transaction_info,
                                        &solana_txn_context->extra_data,
                                        hdnode.public_key + 1)) {
