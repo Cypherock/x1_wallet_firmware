@@ -63,8 +63,8 @@
 
 #include "bip39.h"
 #include "blake2b.h"
-#include "cardano.h"
 #include "card_flow_reconstruct_wallet.h"
+#include "cardano.h"
 #include "common_error.h"
 #include "constant_texts.h"
 #include "core_error.h"
@@ -550,7 +550,8 @@ bool reconstruct_cardano_icarus_secret(const uint8_t *wallet_id,
     const char *passphrase = wallet_credential_data.passphrase;
     result = (1 == secret_from_entropy_cardano_icarus(
                        (const uint8_t *)passphrase,
-                       strnlen(passphrase, sizeof(wallet_credential_data.passphrase)),
+                       strnlen(passphrase,
+                               sizeof(wallet_credential_data.passphrase)),
                        bits,
                        entropy_bytes,
                        secret_out,
