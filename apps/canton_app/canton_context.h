@@ -79,6 +79,21 @@
 typedef struct {
 } canton_config_t;
 
+/// Part of a serialized message, as received from the host
+typedef struct canton_data_chunk {
+  struct canton_data_chunk *next;
+  size_t size;
+  uint8_t bytes[];
+} canton_data_chunk_t;
+
+/// Serialized message kept as the chunks it was received in, so that the
+/// memory of each chunk can be released as soon as it is decoded
+typedef struct {
+  canton_data_chunk_t *head;
+  canton_data_chunk_t *tail;
+  size_t size;
+} canton_chunked_data_t;
+
 typedef struct {
   int32_t node_id;
   uint8_t hash[SHA256_DIGEST_LENGTH];

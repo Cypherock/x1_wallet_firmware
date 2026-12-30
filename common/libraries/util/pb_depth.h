@@ -17,6 +17,7 @@
 #include <stdint.h>
 
 #include "pb.h"
+#include "pb_decode.h"
 
 /**
  * @brief Checks that a serialized message does not nest submessages deeper
@@ -37,6 +38,20 @@ bool pb_check_depth(const pb_byte_t *buf,
                     size_t size,
                     const pb_msgdesc_t *fields,
                     uint8_t max_depth);
+
+/**
+ * @brief Same as pb_check_depth, for a message that is read from a stream.
+ *
+ * @param stream Stream holding exactly the serialized message; it is consumed
+ * @param fields Descriptor of the top level message
+ * @param max_depth Maximum allowed nesting depth
+ *
+ * @return true if the message is well formed (at the wire level) and within
+ * max_depth, false otherwise
+ */
+bool pb_check_depth_stream(pb_istream_t *stream,
+                           const pb_msgdesc_t *fields,
+                           uint8_t max_depth);
 
 /**
  * @brief Checks that a serialized message holds only fields its descriptors

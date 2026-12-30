@@ -18,6 +18,7 @@
 #include <stdint.h>
 
 #include "canton/core.pb.h"
+#include "canton_context.h"
 #include "pb.h"
 
 /*****************************************************************************
@@ -124,4 +125,41 @@ bool decode_canton_serialized_data(const uint8_t *data,
                                    const pb_msgdesc_t *fields,
                                    void *dest_struct,
                                    size_t dest_size);
+
+/**
+ * @brief Appends a copy of the bytes to the chunked data
+ *
+ * @param[in,out] data Chunked data to be extended
+ * @param[in] bytes Bytes to be appended
+ * @param[in] size Number of bytes to be appended
+ * @returns bool false if memory could not be allocated, true otherwise
+ */
+bool canton_chunked_data_append(canton_chunked_data_t *data,
+                                const uint8_t *bytes,
+                                size_t size);
+
+/**
+ * @brief Releases all the chunks of the chunked data
+ *
+ * @param[in,out] data Chunked data to be released
+ */
+void canton_chunked_data_release(canton_chunked_data_t *data);
+
+/**
+ * @brief Decodes serialized data that is held in chunks
+ * @details Each chunk is released as soon as it is decoded, so that the
+ * serialized and the decoded forms of a large message are never held in full
+ * at the same time. The chunks are released in all the cases, including
+ * failure. A corresponding error is sent to the host on failure.
+ *
+ * @param[in,out] data Chunked data to be decoded, empty on return
+ * @param[in] fields Fields to be decoded
+ * @param[out] dest_struct Destination struct to store the decoded data
+ * @param[in] dest_size Size of the destination struct
+ * @returns bool Indicating whether decoding succeeded or not
+ */
+bool decode_canton_chunked_data(canton_chunked_data_t *data,
+                                const pb_msgdesc_t *fields,
+                                void *dest_struct,
+                                size_t dest_size);
 #endif

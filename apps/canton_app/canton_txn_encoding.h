@@ -41,15 +41,14 @@
  * @details The function will parse the transaction node, validate it, encode it
  * and hash it.
  *
- * @param[in] txn_serialized_node The serialized transaction node
- * @param[in] txn_node_size The size of the serialized transaction node
+ * @param[in,out] serialized_node The serialized transaction node. It is always
+ * released by the function
  * @param[out] node_hash The node hash of the encoded, validated transaction
  * node
  * @return bool Indicates if the transaction node was parsed, validated, encoded
  * and hashed successfully
  */
-bool parse_and_hash_canton_txn_node(const uint8_t *txn_serialized_node,
-                                    uint32_t txn_node_size,
+bool parse_and_hash_canton_txn_node(canton_chunked_data_t *serialized_node,
                                     canton_txn_node_hash_t *node_hash);
 
 /**
@@ -58,16 +57,15 @@ bool parse_and_hash_canton_txn_node(const uint8_t *txn_serialized_node,
  * @details The function will parse the input contract, validate it, encode it
  * and hash it.
  *
- * @param[in] txn_serialized_input_contract The serialized input contract
- * @param[in] txn_input_contract_size The size of the serialized input contract
+ * @param[in,out] serialized_input_contract The serialized input contract. It is
+ * always released by the function
  * @param[out] input_contract_hash The input contract hash of the encoded,
  * validated input contract
  * @return bool Indicates if the input contract was parsed, validated, encoded
  * and hashed successfully
  */
 bool parse_and_hash_canton_metadata_input_contract(
-    const uint8_t *txn_serialized_input_contract,
-    uint32_t txn_input_contract_size,
+    canton_chunked_data_t *serialized_input_contract,
     canton_txn_input_contract_hash_t *input_contract_hash);
 
 /**

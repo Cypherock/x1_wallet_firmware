@@ -58,7 +58,16 @@ bool pb_check_depth(const pb_byte_t *buf,
     return false;
   }
   pb_istream_t stream = pb_istream_from_buffer(buf, size);
-  return check_depth(&stream, fields, 0, max_depth);
+  return pb_check_depth_stream(&stream, fields, max_depth);
+}
+
+bool pb_check_depth_stream(pb_istream_t *stream,
+                           const pb_msgdesc_t *fields,
+                           uint8_t max_depth) {
+  if (NULL == stream || NULL == fields) {
+    return false;
+  }
+  return check_depth(stream, fields, 0, max_depth);
 }
 
 // at most this many distinct non-repeated fields per message level
