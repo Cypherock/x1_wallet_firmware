@@ -389,7 +389,11 @@ target_compile_options(${EXECUTABLE} PRIVATE
 
 # libcbor
 add_subdirectory(vendor/libcbor EXCLUDE_FROM_ALL)
-
+# These flags are passed for release build automatically (?)
+# but not for debug builds, causing debug builds to fail.
+target_compile_options(cbor PRIVATE
+    -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard
+)
 target_link_libraries(${EXECUTABLE} PRIVATE cbor)
 
 target_link_options(${EXECUTABLE} PRIVATE
