@@ -183,6 +183,8 @@ TEST_GROUP_RUNNER(btc_script_test) {
   RUN_TEST_CASE(btc_script_test, btc_script_ltc_nsegwit_address);
   RUN_TEST_CASE(btc_script_test, btc_script_ltc_legacy_address);
   RUN_TEST_CASE(btc_script_test, btc_script_ltc_p2sh_address1);
+  RUN_TEST_CASE(btc_script_test, btc_script_p2wsh_address);
+  RUN_TEST_CASE(btc_script_test, btc_script_p2wsh_trailing_bytes);
 }
 
 TEST_GROUP_RUNNER(evm_txn_test) {
