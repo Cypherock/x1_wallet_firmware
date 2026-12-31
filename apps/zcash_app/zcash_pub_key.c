@@ -295,6 +295,7 @@ void zcash_get_pub_key(zcash_query_t *query) {
       true == core_scroll_page(ui_text_receive_on, msg, zcash_send_error)) {
     set_app_flow_status(ZCASH_GET_PUBLIC_KEY_STATUS_VERIFY);
     send_public_key(public_key);
+    exchange_app_complete_caq();
     delay_scr_init(ui_text_check_cysync_app, DELAY_TIME);
   }
 }

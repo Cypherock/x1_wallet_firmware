@@ -131,11 +131,13 @@ static void run_private_send_exchange_steps(const uint8_t *from_wallet,
   exchange_initiate_private_send(&query);
   TEST_ASSERT_TRUE(exchange_is_private_send_flow());
 
-  // attest needs a user confirm, so consume its queue entry directly
+  // attest needs a user confirm, so consume its queue entry directly, as
+  // exchange_attest_recipient() does when its flow ends
   caq_node_data_t attest = {.applet_id = get_exchange_app_desc()->id};
   memzero(attest.params, sizeof(attest.params));
   attest.params[0] = EXCHANGE_FLOW_TAG_ATTEST;
   TEST_ASSERT_TRUE(exchange_app_validate_caq(attest));
+  exchange_app_complete_caq();
 
   memzero(&query, sizeof(query));
   query.which_request = EXCHANGE_QUERY_GET_SIGNATURE_TAG;
@@ -222,7 +224,6 @@ TEST(zcash_private_send_test, zcash_private_send_transparent_deposit) {
 
   run_private_send_exchange_steps(wallet_a, deposit_taddr);
   TEST_ASSERT_TRUE(zcash_send_step(wallet_a));
-  TEST_ASSERT_TRUE(caq_is_empty());
 
   // the device shows and checks the address it builds from the output script
   hex_string_to_byte_array(deposit_script, 50, script);
@@ -230,6 +231,11 @@ TEST(zcash_private_send_test, zcash_private_send_transparent_deposit) {
                            script, sizeof(script), address, sizeof(address)));
   TEST_ASSERT_TRUE(
       exchange_validate_stored_signature(address, sizeof(address)));
+
+  // the send step stays queued until zcash_sign_transaction() completes
+  TEST_ASSERT_FALSE(caq_is_empty());
+  exchange_app_complete_caq();
+  TEST_ASSERT_TRUE(caq_is_empty());
 }
 
 TEST(zcash_private_send_test, zcash_private_send_ironwood_deposit) {

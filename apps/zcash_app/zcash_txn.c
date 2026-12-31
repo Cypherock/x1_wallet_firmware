@@ -959,6 +959,7 @@ void zcash_sign_transaction(zcash_query_t *query) {
       fetch_shielded_output(query) && fetch_ironwood_bundle(query) &&
       verify_shielded_outputs() && get_user_verification() &&
       sign_input(&signatures[0]) && send_signature(query, &signatures[0])) {
+    exchange_app_complete_caq();
     delay_scr_init(ui_text_check_cysync, DELAY_TIME);
   }
 
