@@ -1,0 +1,399 @@
+/**
+ * @file    zcash_note_tests.c
+ * @author  Cypherock X1 Team
+ * @brief   Unit tests for the Zcash Ironwood output note verification
+ * @copyright Copyright (c) 2026 HODL TECH PTE LTD
+ * <br/> You may obtain a copy of license at <a href="https://mitcc.org/"
+ *target=_blank>https://mitcc.org/</a>
+ *
+ ******************************************************************************
+ * @attention
+ *
+ * (c) Copyright 2025 by HODL TECH PTE LTD
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of this software and associated documentation files (the
+ * "Software"), to deal in the Software without restriction, including
+ * without limitation the rights to use, copy, modify, merge, publish,
+ * distribute, sublicense, and/or sell copies of the Software, and to
+ * permit persons to whom the Software is furnished to do so, subject
+ * to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be
+ * included in all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+ * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+ * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
+ * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR
+ * ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF
+ * CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+ * WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+ *
+ *
+ * "Commons Clause" License Condition v1.0
+ *
+ * The Software is provided to you by the Licensor under the License,
+ * as defined below, subject to the following condition.
+ *
+ * Without limiting other conditions in the License, the grant of
+ * rights under the License will not include, and the License does not
+ * grant to you, the right to Sell the Software.
+ *
+ * For purposes of the foregoing, "Sell" means practicing any or all
+ * of the rights granted to you under the License to provide to third
+ * parties, for a fee or other consideration (including without
+ * limitation fees for hosting or consulting/ support services related
+ * to the Software), a product or service whose value derives, entirely
+ * or substantially, from the functionality of the Software. Any license
+ * notice or attribution required by the License must also include
+ * this Commons Clause License Condition notice.
+ *
+ * Software: All X1Wallet associated files.
+ * License: MIT
+ * Licensor: HODL TECH PTE LTD
+ *
+ ******************************************************************************
+ */
+
+/*****************************************************************************
+ * INCLUDES
+ *****************************************************************************/
+
+#include <string.h>
+
+#include "mpz_pallas.h"
+#include "unity_fixture.h"
+#include "zcash_note.h"
+#include "zcash_ua.h"
+
+/*****************************************************************************
+ * PRIVATE MACROS AND DEFINES
+ *****************************************************************************/
+
+/*****************************************************************************
+ * STATIC VARIABLES
+ *****************************************************************************/
+
+// V3 (ZIP 2005) Ironwood note generated with orchard 0.16 by
+// zcash-tools/zshield `zgen vectors`
+static const char *note_ua = "u1u4zdvtcrjt4cnffw3shrx440754g0mhr4a7fenck686tfr6"
+                             "rdqy9wu5v39ydpgm4ut37qnlh9"
+                             "kpw9fsp8wcwyu2y2r5stjhj0qwfnmrq";
+// the same receiver with the testnet HRP, which the device must reject
+static const char *note_ua_testnet =
+    "utest1j6uf5arygvvnypvh7n9pgcmt70xapzx70t3nemk2yy6646ekn2d296wyc355pvjtwnft"
+    "caukuqv687wnecvs47h9w82z4v498c58d6w8";
+static const uint64_t note_value = 1000000;
+static const uint8_t note_rseed[32] = {
+    0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+    0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+    0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
+};
+static const uint8_t note_nf[32] = {
+    0x76, 0x75, 0x75, 0x75, 0x7c, 0x5d, 0x00, 0xea, 0xd9, 0xcc, 0xc5,
+    0xa7, 0xeb, 0x63, 0x71, 0x0f, 0xb8, 0xa0, 0x44, 0xf9, 0x25, 0x29,
+    0x62, 0xfb, 0xbd, 0x98, 0xc2, 0x4f, 0x41, 0x7c, 0x34, 0x18,
+};
+static const uint8_t note_cmx[32] = {
+    0xe8, 0x5a, 0x2a, 0x49, 0x91, 0x80, 0xc1, 0xf8, 0xff, 0x4a, 0x69,
+    0xaa, 0x42, 0x6d, 0x36, 0x1a, 0x5c, 0x1e, 0x29, 0x8a, 0x7f, 0xb7,
+    0x11, 0xc2, 0x4d, 0x5b, 0xcd, 0x49, 0x1c, 0x05, 0x6b, 0x1c,
+};
+static const uint8_t note_epk[32] = {
+    0x26, 0x3f, 0x98, 0x72, 0x2c, 0x2a, 0x1d, 0x63, 0xd9, 0x02, 0x61,
+    0x1c, 0xcd, 0xeb, 0xe4, 0xa4, 0x3b, 0x32, 0x6f, 0x76, 0x10, 0x0f,
+    0xc4, 0xdf, 0xf8, 0x1c, 0x10, 0x0c, 0xf9, 0xe8, 0x37, 0xa3,
+};
+static const uint8_t note_enc_ciphertext[ZCASH_ENC_CIPHERTEXT_SIZE] = {
+    0x4e, 0x17, 0xea, 0xce, 0x49, 0x2d, 0x50, 0xf3, 0x59, 0xb8, 0xb0, 0xb2,
+    0x13, 0x24, 0x37, 0x69, 0x6d, 0xd4, 0x0a, 0xe1, 0xca, 0x16, 0x29, 0x6d,
+    0x87, 0xdb, 0xe2, 0xae, 0x43, 0x79, 0x78, 0x8f, 0xcf, 0xf3, 0xe3, 0x01,
+    0xfe, 0xb3, 0x25, 0x3b, 0xc2, 0xa0, 0xbc, 0xf8, 0x9a, 0x88, 0x9f, 0x6b,
+    0x40, 0xf6, 0x9a, 0x18, 0x97, 0x22, 0x3c, 0xbb, 0x6c, 0xca, 0x30, 0x06,
+    0x05, 0x65, 0xeb, 0x7b, 0xf0, 0x09, 0x89, 0xaa, 0x0d, 0xd4, 0xe1, 0x5b,
+    0xee, 0xf9, 0x78, 0x66, 0x99, 0x50, 0x6f, 0x8c, 0x04, 0x9b, 0xa2, 0x4e,
+    0x23, 0xf0, 0x17, 0xe4, 0xa6, 0x8e, 0x24, 0x7d, 0xd4, 0xf4, 0xb7, 0xcc,
+    0x6b, 0xee, 0x33, 0xf2, 0x77, 0xc8, 0xba, 0x63, 0x62, 0x7a, 0x35, 0x27,
+    0x4c, 0x47, 0x6d, 0x02, 0xb9, 0x19, 0xe2, 0xac, 0x92, 0xc1, 0xe1, 0xd9,
+    0xed, 0x98, 0x26, 0x3e, 0x6f, 0xf9, 0x63, 0x87, 0x49, 0x94, 0x14, 0x00,
+    0xe6, 0x0f, 0x71, 0xcf, 0x00, 0xa2, 0x51, 0x04, 0x64, 0x11, 0xb9, 0x0d,
+    0x08, 0xc7, 0xd1, 0x84, 0xf5, 0x51, 0x6c, 0xac, 0x49, 0x41, 0xb3, 0xc6,
+    0xb5, 0xdd, 0xb0, 0x12, 0xd0, 0x41, 0xac, 0x7d, 0x27, 0xc6, 0x6b, 0x78,
+    0x85, 0x2e, 0xb2, 0xdf, 0xf6, 0x4a, 0xfe, 0xcd, 0x75, 0x8b, 0xfb, 0x60,
+    0x72, 0xf5, 0x4e, 0xe1, 0x2f, 0x54, 0x4e, 0xba, 0xb2, 0x5c, 0xbc, 0x91,
+    0x35, 0xc9, 0x23, 0x03, 0xab, 0x01, 0x8b, 0x1a, 0xe3, 0x78, 0xa2, 0xe1,
+    0x98, 0x17, 0xa0, 0x8e, 0x43, 0x19, 0xb9, 0xbc, 0x45, 0xfe, 0xd0, 0x6b,
+    0x4a, 0x5b, 0xbd, 0x00, 0x5f, 0x92, 0x12, 0x76, 0x43, 0x7a, 0x7a, 0xe4,
+    0x40, 0x35, 0x56, 0x1a, 0xc8, 0x3b, 0xa2, 0x11, 0xa8, 0x10, 0x8d, 0xbe,
+    0x2c, 0x8d, 0xf2, 0x76, 0x03, 0xcb, 0xb9, 0x17, 0x83, 0xee, 0x50, 0x14,
+    0x6e, 0x21, 0x43, 0x2f, 0xdb, 0x23, 0xf7, 0x29, 0x07, 0xa8, 0x6a, 0x07,
+    0x2f, 0x41, 0xd8, 0x93, 0x37, 0x25, 0x32, 0xb9, 0x66, 0xa3, 0x4f, 0xea,
+    0x65, 0x78, 0xe9, 0xe7, 0x88, 0x8c, 0x9d, 0xcf, 0xf9, 0x47, 0x6a, 0xe7,
+    0x5e, 0x47, 0x61, 0x9b, 0x89, 0x23, 0x6a, 0x6e, 0x7c, 0x36, 0x5d, 0x8c,
+    0x48, 0x12, 0xee, 0xe0, 0x21, 0x3d, 0xc3, 0x36, 0x5c, 0x90, 0x64, 0x22,
+    0xdc, 0xda, 0xdd, 0x3a, 0x81, 0x9c, 0xae, 0xbb, 0xd3, 0xcb, 0x97, 0x28,
+    0x64, 0xcf, 0xfd, 0x5e, 0x5f, 0x70, 0xcc, 0x01, 0x28, 0x16, 0x28, 0x5c,
+    0xc3, 0xea, 0xcf, 0xdd, 0xd2, 0x9a, 0x36, 0xa3, 0xff, 0xcc, 0x6c, 0xef,
+    0xcc, 0x54, 0x3d, 0x22, 0x4c, 0x55, 0x9b, 0xb4, 0xcd, 0x51, 0x36, 0x8a,
+    0xaf, 0x7f, 0x18, 0xb7, 0xf3, 0x17, 0xb7, 0xe4, 0x7f, 0xf3, 0x5d, 0xa9,
+    0x69, 0x80, 0x73, 0xe1, 0xf0, 0x02, 0x67, 0xb5, 0x63, 0xe4, 0x46, 0x0d,
+    0x39, 0x85, 0xda, 0x35, 0xb2, 0x7e, 0x2f, 0xf5, 0x54, 0xf5, 0xfb, 0x7d,
+    0xae, 0xe3, 0xbd, 0x59, 0x78, 0x65, 0x33, 0x84, 0x6b, 0xff, 0xd5, 0xc0,
+    0xb9, 0x5a, 0x84, 0xe6, 0xb9, 0xe8, 0xac, 0xf6, 0xc7, 0x29, 0x43, 0xdb,
+    0x1c, 0xd4, 0x4c, 0x16, 0x98, 0x76, 0x8d, 0xd1, 0xc8, 0x9e, 0x63, 0x64,
+    0x6b, 0x43, 0x75, 0xd2, 0xfd, 0xca, 0xc8, 0xaf, 0x63, 0x46, 0x82, 0x4b,
+    0x53, 0xea, 0xf8, 0xa9, 0x9d, 0xc0, 0x5d, 0xc8, 0x98, 0x4b, 0xea, 0x58,
+    0x67, 0x28, 0x80, 0x22, 0xe1, 0x2f, 0x8e, 0x55, 0x98, 0x74, 0xcd, 0xff,
+    0xa2, 0x55, 0xeb, 0x21, 0xae, 0xeb, 0x3e, 0x9f, 0xb3, 0x90, 0x08, 0x34,
+    0x41, 0x35, 0x10, 0x44, 0xa3, 0x21, 0x04, 0xea, 0x98, 0x86, 0x4d, 0x0f,
+    0xd8, 0xd3, 0x11, 0xa1, 0xab, 0xa4, 0x2a, 0x13, 0x36, 0x61, 0xc6, 0xce,
+    0x5b, 0x2b, 0x36, 0x04, 0xfb, 0x51, 0xc7, 0x62, 0xb7, 0x70, 0x39, 0xe6,
+    0x6f, 0x11, 0xa9, 0x84, 0x6f, 0xb1, 0xb9, 0xf5, 0x0d, 0xd8, 0xd2, 0x23,
+    0x56, 0xd3, 0x5b, 0xd3, 0xa6, 0xb4, 0x7e, 0xee, 0x77, 0x6b, 0x74, 0x50,
+    0xe2, 0x32, 0x6c, 0x61, 0xa6, 0x07, 0xc3, 0xd5, 0x87, 0x5f, 0x2a, 0xfb,
+    0xb3, 0x5b, 0x4c, 0xc4, 0x94, 0x7d, 0x45, 0x4e, 0x1a, 0x70, 0xdf, 0x5f,
+    0x19, 0xc7, 0x26, 0x4c, 0x44, 0x1e, 0xfa, 0x5c, 0x6e, 0xe1, 0xb1, 0xa6,
+    0x65, 0xd6, 0x99, 0x97,
+};
+static const uint8_t note_d[ZCASH_DIVERSIFIER_SIZE] = {
+    0x45,
+    0x59,
+    0x02,
+    0x9c,
+    0x0b,
+    0x5d,
+    0xbf,
+    0x94,
+    0x1c,
+    0x5a,
+    0xd1,
+};
+static const uint8_t note_pk_d[ZCASH_PK_D_SIZE] = {
+    0x81, 0xa5, 0xfe, 0x8f, 0x45, 0xb3, 0x46, 0x30, 0xf2, 0x9d, 0x0c,
+    0x8d, 0xd8, 0xdc, 0x1c, 0xc3, 0x57, 0x33, 0x86, 0xf4, 0x16, 0xcb,
+    0x32, 0x41, 0x33, 0x15, 0x6d, 0x72, 0x3d, 0xf5, 0xe6, 0x2d,
+};
+static const uint8_t note_g_d[32] = {
+    0xdd, 0x0c, 0x23, 0xbc, 0x97, 0x20, 0xff, 0x21, 0xaa, 0xab, 0x76,
+    0xa7, 0xb7, 0x27, 0x62, 0x31, 0xee, 0x21, 0x2f, 0x15, 0x6e, 0x9c,
+    0x31, 0x8c, 0x35, 0x59, 0x72, 0x62, 0x8e, 0xfe, 0xd4, 0x08,
+};
+
+// receivers of a Zingo wallet (Orchard and transparent), mainnet HRP
+static const char *zingo_ua =
+    "u12zy0amll7fjaenhq2gyf4r0wyw7e49pnfedy4vzr2hxfp0rf9pg43f9k48awcpfg0hv75rc4"
+    "wrxwel6ns2lcadfvqfpxpwyvpmj2sn766wkv5d2kxlz8stthfvjhvmngp66hfkzkneu4x9z39m"
+    "kcj3v5aqqdlpm52xvetcyxhcz3sle5";
+static const uint8_t zingo_d[ZCASH_DIVERSIFIER_SIZE] = {
+    0x85,
+    0x63,
+    0x63,
+    0x7f,
+    0xda,
+    0x49,
+    0x42,
+    0xc6,
+    0x01,
+    0xaf,
+    0x80,
+};
+static const uint8_t zingo_pk_d[ZCASH_PK_D_SIZE] = {
+    0xa9, 0x41, 0x2a, 0xb0, 0xb9, 0xf4, 0xab, 0x21, 0x6b, 0x20, 0x66,
+    0x49, 0x94, 0x95, 0xcf, 0xfc, 0x02, 0x60, 0xc9, 0x19, 0x54, 0x2c,
+    0x6e, 0x39, 0x76, 0x0e, 0x4d, 0x90, 0x71, 0x2a, 0xbc, 0x8f,
+};
+
+static zcash_ironwood_action_t action = {0};
+static uint8_t rseed[32] = {0};
+
+/*****************************************************************************
+ * TESTS
+ *****************************************************************************/
+
+TEST_GROUP(zcash_note_test);
+
+TEST_SETUP(zcash_note_test) {
+  memcpy(action.nf, note_nf, sizeof(action.nf));
+  memcpy(action.cmx, note_cmx, sizeof(action.cmx));
+  memcpy(action.epk, note_epk, sizeof(action.epk));
+  memcpy(action.enc_ciphertext,
+         note_enc_ciphertext,
+         sizeof(action.enc_ciphertext));
+  memcpy(rseed, note_rseed, sizeof(rseed));
+}
+
+TEST_TEAR_DOWN(zcash_note_test) {
+}
+
+TEST(zcash_note_test, zcash_note_ua_orchard_receiver) {
+  uint8_t d[ZCASH_DIVERSIFIER_SIZE] = {0};
+  uint8_t pk_d[ZCASH_PK_D_SIZE] = {0};
+
+  TEST_ASSERT_TRUE(zcash_ua_get_orchard_receiver(note_ua, d, pk_d));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(note_d, d, sizeof(d));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(note_pk_d, pk_d, sizeof(pk_d));
+
+  TEST_ASSERT_TRUE(zcash_ua_get_orchard_receiver(zingo_ua, d, pk_d));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(zingo_d, d, sizeof(d));
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(zingo_pk_d, pk_d, sizeof(pk_d));
+}
+
+TEST(zcash_note_test, zcash_note_ua_invalid) {
+  uint8_t d[ZCASH_DIVERSIFIER_SIZE] = {0};
+  uint8_t pk_d[ZCASH_PK_D_SIZE] = {0};
+  char ua[256] = "";
+
+  // checksum broken by the last character
+  strcpy(ua, note_ua);
+  ua[strlen(ua) - 1] = ('q' == ua[strlen(ua) - 1]) ? 'p' : 'q';
+  TEST_ASSERT_FALSE(zcash_ua_get_orchard_receiver(ua, d, pk_d));
+
+  // transparent address, testnet HRP, and the testnet data part with "u"
+  TEST_ASSERT_FALSE(zcash_ua_get_orchard_receiver(
+      "t1Mx47GPGMVZjs7NB3oTeSQXnnMe1brE7ce", d, pk_d));
+  TEST_ASSERT_FALSE(zcash_ua_get_orchard_receiver(note_ua_testnet, d, pk_d));
+  strcpy(ua, "u");
+  strcat(ua, note_ua_testnet + strlen("utest"));
+  TEST_ASSERT_FALSE(zcash_ua_get_orchard_receiver(ua, d, pk_d));
+}
+
+TEST(zcash_note_test, zcash_note_diversify_hash) {
+  uint8_t g_d[32] = {0};
+  mpz_curve_point point;
+  mpz_curve_point_init(&point);
+
+  pallas_init();
+  pallas_hash_to_curve("z.cash:Orchard-gd", note_d, sizeof(note_d), &point);
+  pallas_point_to_bytes(&point, g_d);
+  pallas_clear();
+  mpz_curve_point_clear(&point);
+
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(note_g_d, g_d, sizeof(g_d));
+}
+
+TEST(zcash_note_test, zcash_note_verify_valid) {
+  TEST_ASSERT_TRUE(
+      zcash_verify_ironwood_output(note_ua, note_value, rseed, &action));
+}
+
+TEST(zcash_note_test, zcash_note_verify_wrong_value) {
+  TEST_ASSERT_FALSE(
+      zcash_verify_ironwood_output(note_ua, note_value + 1, rseed, &action));
+  TEST_ASSERT_FALSE(
+      zcash_verify_ironwood_output(note_ua, note_value - 1, rseed, &action));
+  TEST_ASSERT_FALSE(zcash_verify_ironwood_output(note_ua, 0, rseed, &action));
+}
+
+TEST(zcash_note_test, zcash_note_verify_wrong_rseed) {
+  rseed[0] ^= 1;
+  TEST_ASSERT_FALSE(
+      zcash_verify_ironwood_output(note_ua, note_value, rseed, &action));
+}
+
+TEST(zcash_note_test, zcash_note_verify_other_receiver) {
+  TEST_ASSERT_FALSE(
+      zcash_verify_ironwood_output(zingo_ua, note_value, rseed, &action));
+}
+
+TEST(zcash_note_test, zcash_note_verify_tampered_action) {
+  // undecryptable note: the receiver would never see the funds
+  action.enc_ciphertext[100] ^= 1;
+  TEST_ASSERT_FALSE(
+      zcash_verify_ironwood_output(note_ua, note_value, rseed, &action));
+  action.enc_ciphertext[100] ^= 1;
+
+  action.epk[0] ^= 1;
+  TEST_ASSERT_FALSE(
+      zcash_verify_ironwood_output(note_ua, note_value, rseed, &action));
+  action.epk[0] ^= 1;
+
+  action.nf[0] ^= 1;
+  TEST_ASSERT_FALSE(
+      zcash_verify_ironwood_output(note_ua, note_value, rseed, &action));
+  action.nf[0] ^= 1;
+
+  // commitment of some other note
+  action.cmx[31] ^= 1;
+  TEST_ASSERT_FALSE(
+      zcash_verify_ironwood_output(note_ua, note_value, rseed, &action));
+  action.cmx[31] ^= 1;
+
+  // Poly1305 tag at the end of the ciphertext
+  action.enc_ciphertext[ZCASH_ENC_CIPHERTEXT_SIZE - 1] ^= 1;
+  TEST_ASSERT_FALSE(
+      zcash_verify_ironwood_output(note_ua, note_value, rseed, &action));
+  action.enc_ciphertext[ZCASH_ENC_CIPHERTEXT_SIZE - 1] ^= 1;
+
+  // rho not a canonical field element
+  memset(action.nf, 0xFF, sizeof(action.nf));
+  TEST_ASSERT_FALSE(
+      zcash_verify_ironwood_output(note_ua, note_value, rseed, &action));
+}
+
+TEST(zcash_note_test, zcash_note_verify_missing_input) {
+  TEST_ASSERT_FALSE(
+      zcash_verify_ironwood_output(NULL, note_value, rseed, &action));
+  TEST_ASSERT_FALSE(
+      zcash_verify_ironwood_output(note_ua, note_value, NULL, &action));
+  TEST_ASSERT_FALSE(
+      zcash_verify_ironwood_output(note_ua, note_value, rseed, NULL));
+  TEST_ASSERT_FALSE(
+      zcash_verify_ironwood_output("", note_value, rseed, &action));
+}
+
+TEST(zcash_note_test, zcash_note_point_from_bytes_invalid) {
+  uint8_t bytes[32] = {0};
+  mpz_curve_point point;
+  mpz_curve_point_init(&point);
+  pallas_init();
+
+  // valid g_d decodes back to the same encoding
+  TEST_ASSERT_TRUE(pallas_point_from_bytes(note_g_d, &point));
+  pallas_point_to_bytes(&point, bytes);
+  TEST_ASSERT_EQUAL_UINT8_ARRAY(note_g_d, bytes, sizeof(bytes));
+
+  // identity encoding
+  memset(bytes, 0, sizeof(bytes));
+  TEST_ASSERT_FALSE(pallas_point_from_bytes(bytes, &point));
+  // x = 2 is not on the curve: 2^3 + 5 is not a square
+  bytes[0] = 2;
+  TEST_ASSERT_FALSE(pallas_point_from_bytes(bytes, &point));
+  // x >= p is not canonical
+  memset(bytes, 0xFF, sizeof(bytes));
+  bytes[31] = 0x7F;
+  TEST_ASSERT_FALSE(pallas_point_from_bytes(bytes, &point));
+
+  pallas_clear();
+  mpz_curve_point_clear(&point);
+}
+
+TEST(zcash_note_test, zcash_note_incomplete_add_exceptional) {
+  uint8_t negated[32] = {0};
+  mpz_curve_point point;
+  pallas_jacobian_t p, q;
+  mpz_curve_point_init(&point);
+  pallas_init();
+  TEST_ASSERT_TRUE(pallas_point_from_bytes(note_g_d, &point));
+  pallas_point_to_jacobian(&point, &p);
+
+  // P + P shares the x-coordinate
+  q = p;
+  TEST_ASSERT_FALSE(pallas_incomplete_add(&p, &q));
+
+  // P + (-P): the flipped sign bit decodes to -P
+  memcpy(negated, note_g_d, sizeof(negated));
+  negated[31] ^= 0x80;
+  TEST_ASSERT_TRUE(pallas_point_from_bytes(negated, &point));
+  pallas_point_to_jacobian(&point, &q);
+  TEST_ASSERT_FALSE(pallas_incomplete_add(&p, &q));
+
+  // identity
+  mpz_curve_point_set_infinity(&point);
+  pallas_point_to_jacobian(&point, &q);
+  TEST_ASSERT_FALSE(pallas_incomplete_add(&p, &q));
+  TEST_ASSERT_FALSE(pallas_incomplete_add(&q, &p));
+
+  pallas_clear();
+  mpz_curve_point_clear(&point);
+}

@@ -1,0 +1,11 @@
+# Options for file common/cypherock-common/proto/zcash/sign_txn.proto
+zcash.SignTxnInitiateRequest.wallet_id type:FT_STATIC max_size:32 fixed_length:true
+zcash.SignTxnInitiateRequest.derivation_path type:FT_STATIC max_count:3 fixed_length:true
+zcash.SignTxnInput.prev_txn_hash type:FT_STATIC max_size:32 fixed_length:true
+zcash.SignTxnInput.script_pub_key type:FT_STATIC max_size:67 fixed_length:false
+zcash.SignTxnOutput.script_pub_key type:FT_STATIC max_size:67 fixed_length:false
+zcash.SignTxnShieldedOutput.address type:FT_STATIC max_size:256
+zcash.SignTxnShieldedOutput.rseed type:FT_STATIC max_size:32 fixed_length:false
+zcash.SignTxnSignatureResponse.signature type:FT_STATIC max_size:72 fixed_length:false
+zcash.SignTxnConfirmationResponse.nonce type:FT_STATIC max_size:32 fixed_length:true
+zcash.SignTxnMetadata.consensus_branch_id_signature type:FT_STATIC max_size:64 fixed_length:true
