@@ -116,6 +116,14 @@ void exchange_main(usb_event_t usb_evt, const void *app_config);
 /*****************************************************************************
  * STATIC VARIABLES
  *****************************************************************************/
+// The swap step matched by the last exchange_app_validate_caq call. It stays
+// queued until its flow completes, so a request that fails or is aborted can
+// not use up the step and leave a later request without the swap checks.
+static caq_node_data_t matched_step = {0};
+static bool step_matched = false;
+// set once a receive step has signed the address the user verified
+static bool address_signed = false;
+
 static const cy_app_desc_t exchange_app_desc = {.id = 24,
                                                 .version =
                                                     {
@@ -129,21 +137,26 @@ static const cy_app_desc_t exchange_app_desc = {.id = 24,
 /*****************************************************************************
  * STATIC FUNCTIONS
  *****************************************************************************/
-static void derive_server_public_key(uint8_t *server_verification_pub_key) {
-  HDNode node;
+static bool derive_server_public_key(uint8_t *server_verification_pub_key) {
+  HDNode node = {0};
   char xpub[XPUB_SIZE] = {'\0'};
 
-  base58_encode_check(get_card_root_xpub(),
-                      FS_KEYSTORE_XPUB_LEN,
-                      nist256p1_info.hasher_base58,
-                      xpub,
-                      XPUB_SIZE);
-
-  hdnode_deserialize_public(
-      (char *)xpub, 0x0488b21e, NIST256P1_NAME, &node, NULL);
-  hdnode_public_ckd(&node, SESSION_KEY_INDEX);
+  // a failed derivation must not leave an unset key to verify against
+  if (0 == base58_encode_check(get_card_root_xpub(),
+                               FS_KEYSTORE_XPUB_LEN,
+                               nist256p1_info.hasher_base58,
+                               xpub,
+                               XPUB_SIZE) ||
+      0 != hdnode_deserialize_public(
+               (char *)xpub, 0x0488b21e, NIST256P1_NAME, &node, NULL) ||
+      0 == hdnode_public_ckd(&node, SESSION_KEY_INDEX)) {
+    memzero(&node, sizeof(node));
+    return false;
+  }
 
   memcpy(server_verification_pub_key, node.public_key, SESSION_PUB_KEY_SIZE);
+  memzero(&node, sizeof(node));
+  return true;
 }
 
 void exchange_main(usb_event_t usb_evt, const void *app_config) {
@@ -200,6 +213,9 @@ const cy_app_desc_t *get_exchange_app_desc() {
 }
 
 bool exchange_app_validate_caq(caq_node_data_t data) {
+  step_matched = false;
+  address_signed = false;
+
   bool status = false;
   caq_node_data_t caq_data = caq_peek(&status);
   if (!status) {
@@ -216,7 +232,9 @@ bool exchange_app_validate_caq(caq_node_data_t data) {
       LOG_INFO("Match %s [%s]", title, hex_arr);
     }
 
-    caq_pop();
+    // removed by exchange_app_complete_caq once the step's flow completes
+    matched_step = data;
+    step_matched = true;
     return true;
   }
 
@@ -242,6 +260,30 @@ bool exchange_app_validate_caq(caq_node_data_t data) {
   return false;
 }
 
+void exchange_app_complete_caq(void) {
+  if (!step_matched) {
+    return;
+  }
+  step_matched = false;
+
+  // a coin app's receive step is complete only once the address is signed
+  bool receive = get_exchange_app_desc()->id != matched_step.applet_id &&
+                 EXCHANGE_FLOW_TAG_RECEIVE == matched_step.params[32];
+  if (receive && !address_signed) {
+    return;
+  }
+  address_signed = false;
+
+  bool status = false;
+  caq_node_data_t caq_data = caq_peek(&status);
+  if (status && caq_data.applet_id == matched_step.applet_id &&
+      0 == memcmp(caq_data.params,
+                  matched_step.params,
+                  sizeof(matched_step.params))) {
+    caq_pop();
+  }
+}
+
 bool exchange_validate_stored_signature(char *receiver,
                                         size_t receiver_max_size) {
   uint8_t sig[64] = {0};
@@ -249,10 +291,14 @@ bool exchange_validate_stored_signature(char *receiver,
 
   core_clear_shared_context();
 
-  uint8_t server_verification_pub_key[SESSION_PUB_KEY_SIZE];
-  derive_server_public_key(server_verification_pub_key);
-
+  uint8_t server_verification_pub_key[SESSION_PUB_KEY_SIZE] = {0};
   size_t len = strnlen(receiver, receiver_max_size);
+  if (0 == len || !derive_server_public_key(server_verification_pub_key)) {
+    delay_scr_init("Failed to validate signature\n Do not proceed with Swap",
+                   DELAY_TIME);
+    return false;
+  }
+
   char recv_addr[len];
   strncpy(recv_addr, receiver, len);
 
@@ -287,4 +333,6 @@ void exchange_sign_address(char *address, size_t address_max_size) {
 
   memcpy(shared_context + offset, data.postfix2, sizeof(data.postfix2));
   offset += sizeof(data.postfix2);
+
+  address_signed = step_matched;
 }

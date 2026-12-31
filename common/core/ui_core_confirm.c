@@ -62,6 +62,10 @@
 
 #include "ui_core_confirm.h"
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include "error.pb.h"
 #include "events.h"
 #include "ui_screens.h"
@@ -74,6 +78,14 @@
 /*****************************************************************************
  * PRIVATE MACROS AND DEFINES
  *****************************************************************************/
+
+/**
+ * Longest body shown on one scrollable page. A page's height is a 16-bit
+ * coordinate; a body of N chars has at most N + 1 lines, so this keeps any
+ * body far below the height at which the page count would wrap and offer
+ * Accept before the end of the text. Longer bodies are split across pages.
+ */
+#define CORE_SCROLL_PAGE_CHUNK_MAX 1024
 
 /*****************************************************************************
  * PRIVATE TYPEDEFS
@@ -109,7 +121,10 @@ static bool wait_for_event(ui_core_rejection_cb *reject_cb) {
     // core will handle p0 events, exit now
     return false;
   }
-  if (UI_EVENT_REJECT == events.ui_event.event_type) {
+  // only an explicit confirm approves; a reject or any other event does not
+  volatile bool confirmed = events.ui_event.event_occured &&
+                            UI_EVENT_CONFIRM == events.ui_event.event_type;
+  if (!confirmed) {
     // user rejected, send error and return false
     if (NULL != reject_cb) {
       reject_cb(ERROR_COMMON_ERROR_USER_REJECTION_TAG,
@@ -118,6 +133,10 @@ static bool wait_for_event(ui_core_rejection_cb *reject_cb) {
     return false;
   }
 
+  // checked again so that one skipped compare can not approve
+  if (UI_EVENT_CONFIRM != events.ui_event.event_type || !confirmed) {
+    return false;
+  }
   return true;
 }
 
@@ -133,8 +152,44 @@ bool core_confirmation(const char *body, ui_core_rejection_cb *reject_cb) {
 bool core_scroll_page(const char *title,
                       const char *body,
                       ui_core_rejection_cb *reject_cb) {
-  ui_scrollable_page(title, body, MENU_SCROLL_HORIZONTAL, false);
-  return wait_for_event(reject_cb);
+  size_t body_len = (NULL == body) ? 0 : strlen(body);
+  if (body_len <= CORE_SCROLL_PAGE_CHUNK_MAX) {
+    ui_scrollable_page(title, body, MENU_SCROLL_HORIZONTAL, false);
+    return wait_for_event(reject_cb);
+  }
+
+  // show a long body in parts, each confirmed in turn: "<title> (i/n)"
+  char *chunk = (char *)malloc(CORE_SCROLL_PAGE_CHUNK_MAX + 1);
+  if (NULL == chunk) {
+    if (NULL != reject_cb) {
+      reject_cb(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    }
+    return false;
+  }
+  size_t chunk_count =
+      (body_len + CORE_SCROLL_PAGE_CHUNK_MAX - 1) / CORE_SCROLL_PAGE_CHUNK_MAX;
+  bool status = true;
+  for (size_t i = 0; i < chunk_count && status; i++) {
+    size_t offset = i * CORE_SCROLL_PAGE_CHUNK_MAX;
+    size_t len = body_len - offset;
+    if (len > CORE_SCROLL_PAGE_CHUNK_MAX) {
+      len = CORE_SCROLL_PAGE_CHUNK_MAX;
+    }
+    memcpy(chunk, body + offset, len);
+    chunk[len] = '\0';
+
+    char part_title[64] = "";
+    snprintf(part_title,
+             sizeof(part_title),
+             "%s (%lu/%lu)",
+             (NULL == title) ? "" : title,
+             (unsigned long)(i + 1),
+             (unsigned long)chunk_count);
+    ui_scrollable_page(part_title, chunk, MENU_SCROLL_HORIZONTAL, false);
+    status = wait_for_event(reject_cb);
+  }
+  free(chunk);
+  return status;
 }
 
 // TODO: merge with above function

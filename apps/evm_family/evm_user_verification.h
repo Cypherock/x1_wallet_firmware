@@ -42,6 +42,18 @@
 bool evm_verify_transfer(const evm_txn_context_t *txn_context);
 
 /**
+ * @brief Checks a swap's transfer of a token without a known contract
+ * @details The txn must be a plain transfer(address,uint256) call with no
+ * native value, and its recipient must be the server-signed deposit address.
+ * A transfer of a known token or of the native coin is checked by
+ * evm_verify_transfer instead.
+ *
+ * @param txn_context Const reference to an instance of evm_txn_context_t
+ * @return bool Indicating if the txn sends the tokens to the signed address
+ */
+bool evm_verify_swap_token_recipient(const evm_txn_context_t *txn_context);
+
+/**
  * @brief User verification for non-whitelisted token transfer and clear signing
  *
  * @param txn_context Const reference to an instance of evm_txn_context_t

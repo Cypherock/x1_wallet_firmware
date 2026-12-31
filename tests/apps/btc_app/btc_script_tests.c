@@ -56,6 +56,7 @@
  ******************************************************************************
  */
 
+#include "btc_app.h"
 #include "btc_helpers.h"
 #include "btc_priv.h"
 #include "btc_script.h"
@@ -133,4 +134,44 @@ TEST(btc_script_test, btc_script_ltc_p2sh_address1) {
   TEST_ASSERT_GREATER_THAN_INT32_MESSAGE(
       0, addr_len, "Address encoding failure");
   TEST_ASSERT_EQUAL_STRING(expected_address, actual_address);
+}
+
+TEST(btc_script_test, btc_script_p2wsh_address) {
+  const char *expected_address =
+      "bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3";
+  const char actual_address[110] = "";
+  uint8_t script_pub[110] = {0};
+
+  g_btc_app = get_btc_app_desc()->app_config;
+
+  hex_string_to_byte_array(
+      "00201863143c14c5166804bd19203356da136c985678cd4d27a1b8c6329604903262",
+      68,
+      script_pub);
+  TEST_ASSERT_EQUAL(SCRIPT_TYPE_P2WSH, btc_get_script_type(script_pub, 34));
+  int addr_len = btc_get_script_pub_address(
+      script_pub, 34, actual_address, sizeof(actual_address));
+  TEST_ASSERT_GREATER_THAN_INT32_MESSAGE(
+      0, addr_len, "Address encoding failure");
+  TEST_ASSERT_EQUAL_STRING(expected_address, actual_address);
+}
+
+TEST(btc_script_test, btc_script_p2wsh_trailing_bytes) {
+  char actual_address[110] = "";
+  uint8_t script_pub[110] = {0};
+
+  g_btc_app = get_btc_app_desc()->app_config;
+
+  // a P2WSH program followed by 9 bytes that would be signed but not shown
+  hex_string_to_byte_array(
+      "00201863143c14c5166804bd19203356da136c985678cd4d27a1b8c6329604903262"
+      "deadbeefdeadbeef00",
+      86,
+      script_pub);
+  TEST_ASSERT_EQUAL(SCRIPT_TYPE_NONSTANDARD,
+                    btc_get_script_type(script_pub, 43));
+  TEST_ASSERT_LESS_THAN_INT32(
+      0,
+      btc_get_script_pub_address(
+          script_pub, 43, actual_address, sizeof(actual_address)));
 }

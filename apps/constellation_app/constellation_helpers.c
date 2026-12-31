@@ -61,6 +61,7 @@
  *****************************************************************************/
 #include "constellation_helpers.h"
 
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,9 +77,50 @@
  * PRIVATE MACROS AND DEFINES
  *****************************************************************************/
 
+/// Fields of the encoded transaction after the leading "2"
+#define ENCODED_FIELD_COUNT 7
+
 /*****************************************************************************
  * PRIVATE TYPEDEFS
  *****************************************************************************/
+
+typedef enum {
+  FIELD_ADDRESS,    ///< DAG address: 40 letters and digits
+  FIELD_HEX,        ///< Long as lowercase hex, no leading zero
+  FIELD_ANY_HEX,    ///< hex string of any case (parent hash)
+  FIELD_DECIMAL,    ///< Long as decimal, no leading zero
+} encoded_field_kind_t;
+
+typedef struct {
+  encoded_field_kind_t kind;
+  uint8_t min_length;
+  uint8_t max_length;
+} encoded_field_t;
+
+/// What the network accepts for each field (or more), in encoding order:
+/// source, destination, amount, parent hash, parent ordinal, fee, salt
+static const encoded_field_t encoded_fields[ENCODED_FIELD_COUNT] = {
+    {FIELD_ADDRESS,
+     CONSTELLATION_ACCOUNT_ADDRESS_SIZE,
+     CONSTELLATION_ACCOUNT_ADDRESS_SIZE},
+    {FIELD_ADDRESS,
+     CONSTELLATION_ACCOUNT_ADDRESS_SIZE,
+     CONSTELLATION_ACCOUNT_ADDRESS_SIZE},
+    {FIELD_HEX, 1, 16},
+    {FIELD_ANY_HEX,
+     CONSTELLATION_TXN_HASH_LENGTH,
+     CONSTELLATION_TXN_HASH_LENGTH},
+    {FIELD_DECIMAL, 1, 19},
+    {FIELD_DECIMAL, 1, 19},
+    {FIELD_HEX, 1, 16},
+};
+
+typedef struct {
+  const char *encoded;
+  size_t encoded_len;
+  /// value shown to the user for each field, NULL if not shown
+  const char *shown[ENCODED_FIELD_COUNT];
+} encoded_parse_t;
 
 /*****************************************************************************
  * STATIC FUNCTION PROTOTYPES
@@ -95,6 +137,98 @@
 /*****************************************************************************
  * STATIC FUNCTIONS
  *****************************************************************************/
+
+static bool is_lower_hex(char c) {
+  return ('0' <= c && c <= '9') || ('a' <= c && c <= 'f');
+}
+
+static bool is_valid_field_value(const encoded_field_t *field,
+                                 const char *value,
+                                 size_t length) {
+  if (length < field->min_length || length > field->max_length) {
+    return false;
+  }
+
+  for (size_t i = 0; i < length; i++) {
+    char c = value[i];
+    bool digit = '0' <= c && c <= '9';
+    bool valid = false;
+    switch (field->kind) {
+      case FIELD_ADDRESS:
+        valid = digit || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z');
+        break;
+      case FIELD_HEX:
+        valid = is_lower_hex(c);
+        break;
+      case FIELD_ANY_HEX:
+        valid = is_lower_hex(c) || ('A' <= c && c <= 'F');
+        break;
+      case FIELD_DECIMAL:
+        valid = digit;
+        break;
+      default:
+        break;
+    }
+    if (!valid) {
+      return false;
+    }
+  }
+
+  // numbers are written without leading zeros
+  bool number = FIELD_HEX == field->kind || FIELD_DECIMAL == field->kind;
+  return !number || 1 == length || '0' != value[0];
+}
+
+/**
+ * @brief Looks for a way to read the encoded transaction, from field `index`
+ * at `pos` on, that the network accepts and that changes a shown value.
+ *
+ * @param parse     The encoded transaction and the shown values
+ * @param pos       Position of the field's length prefix
+ * @param index     Index of the field in encoded_fields
+ * @param differs   Whether an earlier field already changed a shown value
+ *
+ * @return bool true if such a reading exists
+ */
+static bool has_misleading_parse(const encoded_parse_t *parse,
+                                 size_t pos,
+                                 uint8_t index,
+                                 bool differs) {
+  if (ENCODED_FIELD_COUNT == index) {
+    return differs && parse->encoded_len == pos;
+  }
+
+  const encoded_field_t *field = &encoded_fields[index];
+  // the length prefix is a decimal of one or two digits
+  size_t length = 0;
+  for (size_t width = 1; width <= 2; width++) {
+    if (pos + width > parse->encoded_len) {
+      break;
+    }
+    char c = parse->encoded[pos + width - 1];
+    if (c < '0' || c > '9' || (2 == width && '0' == parse->encoded[pos])) {
+      break;
+    }
+    length = length * 10 + (c - '0');
+
+    size_t start = pos + width;
+    if (start + length > parse->encoded_len ||
+        !is_valid_field_value(field, &parse->encoded[start], length)) {
+      continue;
+    }
+
+    const char *shown = parse->shown[index];
+    bool changed =
+        NULL != shown && (strlen(shown) != length ||
+                          0 != memcmp(shown, &parse->encoded[start], length));
+    if (has_misleading_parse(
+            parse, start + length, index + 1, differs || changed)) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 /*****************************************************************************
  * GLOBAL FUNCTIONS
@@ -147,9 +281,15 @@ size_t encode_txn(const constellation_transaction_t *txn, char *output) {
   output_len += dest_length_string_len + dest_length;
 
   // Amount length and value (hex string)
-  char hex_str_amount[16] = "";
+  // a u64 needs up to 16 hex digits plus the NUL; use the length actually
+  // written, so the encoded amount can never be cut short
+  char hex_str_amount[17] = "";
+  snprintf(hex_str_amount,
+           sizeof(hex_str_amount),
+           "%llx",
+           (unsigned long long)txn->amount);
   size_t hex_str_amount_length =
-      snprintf(hex_str_amount, sizeof(hex_str_amount), "%llx", txn->amount);
+      strnlen(hex_str_amount, sizeof(hex_str_amount));
   size_t hex_str_amount_length_string_len =
       snprintf(buffer, sizeof(buffer), "%u", hex_str_amount_length);
   strncat(temp, buffer, hex_str_amount_length_string_len);
@@ -195,6 +335,33 @@ size_t encode_txn(const constellation_transaction_t *txn, char *output) {
   strncpy(output, temp, output_len);
 
   return output_len;
+}
+
+bool constellation_is_txn_encoding_unique(
+    const constellation_transaction_t *txn) {
+  char encoded[1024] = "";
+  size_t encoded_len = encode_txn(txn, encoded);
+
+  char destination[CONSTELLATION_ACCOUNT_ADDRESS_SIZE + 1] = "";
+  memcpy(destination,
+         txn->destination,
+         strnlen(txn->destination, CONSTELLATION_ACCOUNT_ADDRESS_SIZE));
+  char amount[17] = "";
+  snprintf(amount, sizeof(amount), "%llx", (unsigned long long)txn->amount);
+  char fee[32] = "";
+  snprintf(fee, sizeof(fee), "%lu", (unsigned long)txn->fee);
+
+  encoded_parse_t parse = {
+      .encoded = encoded,
+      .encoded_len = encoded_len,
+      .shown = {NULL, destination, amount, NULL, NULL, fee, NULL},
+  };
+
+  // the encoding starts with the parent count "2"
+  if (0 == encoded_len || '2' != encoded[0]) {
+    return false;
+  }
+  return !has_misleading_parse(&parse, 1, 0, false);
 }
 
 // Encode a variable-length integer (similar to utf8Length in JS)
