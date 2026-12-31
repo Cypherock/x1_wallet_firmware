@@ -293,6 +293,28 @@ bool derive_hdnode_from_path(const uint32_t *path,
                              const char *curve,
                              const uint8_t *seed,
                              HDNode *hdnode);
+/**
+ * @brief Generates the node from the cardano root secret at the requested
+ * path
+ * @details The root secret depends on the derivation scheme (Icarus or Ledger,
+ * see CIP-3), so it is made once by the caller and passed in. Child keys use
+ * BIP32-Ed25519 (V2 derivation):
+ * https://input-output-hk.github.io/adrestia/static/Ed25519_BIP.pdf
+ *
+ * @param [in] path                 Path to derive the hdnode
+ * @param [in] path_length          Length of the path
+ * @param [in] secret               Cardano root secret (CARDANO_SECRET_LENGTH)
+ * @param [out] hdnode              Pointer to the hdnode instance used to store
+ * the derived hdnode.
+ *
+ * @return bool Indicating if the derivation was successful
+ * @retval true If the node derivation succeeded
+ * @retval false If the node derivation failed
+ */
+bool derive_hdnode_from_path_cardano(const uint32_t *path,
+                                     const size_t path_length,
+                                     const uint8_t *secret,
+                                     HDNode *hdnode);
 
 void bech32_addr_encode(char *output,
                         char *hrp,

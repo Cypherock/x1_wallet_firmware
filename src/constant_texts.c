@@ -625,6 +625,9 @@ const char *ui_text_unlimited_approval =
 const char *ui_text_infinite = "Infinite";
 const char *ui_text_pol = "POL";
 
+// Cardano
+const char *ui_text_stake_address = "Stake Address";
+
 #ifdef ALLOW_LOG_EXPORT
 const char *ui_text_send_logs_prompt =
     "Send logs to the " VENDOR_COMPANION_APP " app?";

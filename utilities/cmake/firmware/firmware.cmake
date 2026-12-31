@@ -74,6 +74,7 @@ file(GLOB_RECURSE ICP_APP_SOURCES "apps/icp_app/*.*")
 file(GLOB_RECURSE STELLAR_APP_SOURCES "apps/stellar_app/*.*")
 file(GLOB_RECURSE CANTON_APP_SOURCES "apps/canton_app/*.*")
 file(GLOB_RECURSE SIA_APP_SOURCES "apps/sia_app/*.*")
+file(GLOB_RECURSE CARDANO_APP_SOURCES "apps/cardano_app/*.*")
 
 # Define sources from common/coin_support that are specific to non-BTC builds
 set(COMMON_NON_BTC_SOURCES "")
@@ -126,7 +127,8 @@ ELSE()
         ${CONSTELLATION_APP_SOURCE}
         ${STELLAR_APP_SOURCES}
         ${CANTON_APP_SOURCES}
-        ${SIA_APP_SOURCES})
+        ${SIA_APP_SOURCES}
+        ${CARDANO_APP_SOURCES})
 ENDIF(BTC_ONLY)
 
 IF(UNIT_TESTS_SWITCH)
@@ -157,7 +159,8 @@ add_executable(${EXECUTABLE}
 
 target_compile_definitions(${EXECUTABLE} PRIVATE 
     -DUSE_HAL_DRIVER 
-    -DSTM32L486xx )
+    -DSTM32L486xx
+    -DUSE_CARDANO)
 
 add_compile_definitions(
     USE_SIMULATOR=0 
@@ -343,6 +346,7 @@ ELSE()
         apps/stellar_app
         apps/sia_app
         apps/canton_app
+        apps/cardano_app
         
         # Common coin support sub-module includes for non-BTC builds
         common/coin_support/eth_sign_data  # Headers for eth_sign_data module 
@@ -383,6 +387,15 @@ target_compile_options(${EXECUTABLE} PRIVATE
     $<$<CONFIG:Release>:-Werror> 
 )
 
+# libcbor
+add_subdirectory(vendor/libcbor EXCLUDE_FROM_ALL)
+# These flags are passed for release build automatically (?)
+# but not for debug builds, causing debug builds to fail.
+target_compile_options(cbor PRIVATE
+    -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard
+)
+target_link_libraries(${EXECUTABLE} PRIVATE cbor)
+
 target_link_options(${EXECUTABLE} PRIVATE
     -T${CMAKE_SOURCE_DIR}/STM32L486RGTX_FLASH.ld
     -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16
@@ -419,4 +432,10 @@ if (SIGN_BINARY)
         COMMAND python3 ${CMAKE_SOURCE_DIR}/utilities/script/index.py add-header --input="${PROJECT_NAME}.bin" --output=${PROJECT_NAME}_Header.bin --version=${CMAKE_SOURCE_DIR}/version.txt --private-key=${CMAKE_SOURCE_DIR}/utilities/script/private_key1.h
         COMMAND python3 ${CMAKE_SOURCE_DIR}/utilities/script/index.py sign-header --input=${PROJECT_NAME}_Header.bin --output=${PROJECT_NAME}-signed.bin --private-key=${CMAKE_SOURCE_DIR}/utilities/script/private_key2.h
         COMMAND rm ${PROJECT_NAME}_Header.bin)
+endif()
+
+# Enable size optimizations with debug info for "non-essential" sources to ensure
+# final build fits in the device flash
+if (CMAKE_BUILD_TYPE MATCHES Debug)
+    set_source_files_properties(${LIBRARIES_SRC_DIR} APPEND PROPERTIES COMPILE_FLAGS "-Os -g1")
 endif()

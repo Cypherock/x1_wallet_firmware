@@ -469,6 +469,9 @@ extern const char *ui_text_unlimited_approval;
 extern const char *ui_text_infinite;
 extern const char *ui_text_pol;
 
+// Cardano
+extern const char *ui_text_stake_address;
+
 #ifdef ALLOW_LOG_EXPORT
 extern const char *ui_text_send_logs_prompt;
 #endif

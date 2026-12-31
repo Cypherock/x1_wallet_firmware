@@ -111,6 +111,7 @@ target_include_directories( ${EXECUTABLE} PRIVATE
     generated/proto
     vendor/mini-gmp
     vendor/poseidon/sources
+    vendor/libcbor/src
 )
 
 # Enable support for dynamically allocated fields in nanopb
