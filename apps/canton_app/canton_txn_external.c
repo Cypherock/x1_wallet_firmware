@@ -289,7 +289,7 @@ static bool validate_and_store_namespace_delegation_proposal(
     canton_unsigned_txn_external_info_t *ut_txn) {
   // topology txns are of type ADD_REPLACE only
   if (proposal->operation != CANTON_TOPOLOGY_CHANGE_OP_ADD_REPLACE ||
-      !proposal->has_mapping ||
+      !proposal->has_mapping || proposal->has_store ||
       proposal->mapping.which_mapping !=
           CANTON_TOPOLOGY_MAPPING_NAMESPACE_DELEGATION_TAG) {
     return false;
@@ -303,8 +303,13 @@ static bool validate_and_store_namespace_delegation_proposal(
     return false;
   }
 
-  // TODO: research about the first 12 bytes in the public key field
-  uint8_t *public_key = namespace_delegation.target_key.public_key + 12;
+  // the key is a DER SubjectPublicKeyInfo: a fixed 12-byte Ed25519 header
+  // followed by the raw key
+  const uint8_t *public_key =
+      canton_ed25519_key_from_spki(namespace_delegation.target_key.public_key);
+  if (NULL == public_key) {
+    return false;
+  }
 
   memcpy(ut_txn->display_info.namespace_delegation.target_public_key,
          public_key,
@@ -323,15 +328,29 @@ static bool parse_hash_and_validate_transaction_external(
     canton_unsigned_txn_external_info_t *ut_txn) {
   memzero(ut_txn->hash, CANTON_HASH_PREFIX_SIZE + SHA256_DIGEST_LENGTH);
 
+  // decode exactly the payload of the versioned wrapper that is signed; the
+  // payload is decoded with a uint16_t size
+  const uint8_t *payload = NULL;
+  uint32_t payload_size = 0;
+  if (!canton_get_versioned_message_data(
+          serialized_txn, serialized_txn_size, &payload, &payload_size) ||
+      0 == payload_size || UINT16_MAX < payload_size) {
+    return false;
+  }
+
   switch (ut_txn->txn_type) {
     case CANTON_SUPPORTED_TXN_TYPE_NAMESPACE_DELEGATION: {
       canton_generate_transaction_request_proposal_t decoded_proposal =
           CANTON_GENERATE_TRANSACTION_REQUEST_PROPOSAL_INIT_ZERO;
-      if (!decode_canton_serialized_data(
-              serialized_txn + 3,    // skip the length prefix
-              serialized_txn_size - 3,
+      // the received bytes are signed, so a field the decoder would skip
+      // must be rejected
+      if (!canton_check_topology_txn_fields(payload, payload_size) ||
+          !decode_canton_serialized_data(
+              payload,
+              payload_size,
               CANTON_GENERATE_TRANSACTION_REQUEST_PROPOSAL_FIELDS,
-              &decoded_proposal) ||
+              &decoded_proposal,
+              sizeof(decoded_proposal)) ||
           !validate_and_store_namespace_delegation_proposal(&decoded_proposal,
                                                             ut_txn)) {
         return false;
@@ -470,12 +489,17 @@ static bool sign_txn_external(canton_external_sig_t *sig) {
   set_app_flow_status(CANTON_SIGN_TXN_EXTERNAL_STATUS_SEED_GENERATED);
 
   HDNode hdnode = {0};
-  derive_hdnode_from_path(
-      canton_txn_external_context->init_info.derivation_path,
-      canton_txn_external_context->init_info.derivation_path_count,
-      ED25519_NAME,
-      seed,
-      &hdnode);
+  if (!derive_hdnode_from_path(
+          canton_txn_external_context->init_info.derivation_path,
+          canton_txn_external_context->init_info.derivation_path_count,
+          ED25519_NAME,
+          seed,
+          &hdnode)) {
+    canton_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    memzero(seed, sizeof(seed));
+    memzero(&hdnode, sizeof(hdnode));
+    return false;
+  }
 
   if (ut_txn_info->txn_type == CANTON_SUPPORTED_TXN_TYPE_NAMESPACE_DELEGATION &&
       memcmp(hdnode.public_key + 1,
@@ -488,16 +512,20 @@ static bool sign_txn_external(canton_external_sig_t *sig) {
     return false;
   }
 
-  ed25519_sign(ut_txn_info->hash,
-               CANTON_HASH_SIZE,
-               hdnode.private_key,
-               hdnode.public_key + 1,
-               sig->signature);
+  // the signature is verified before release (Ed25519 is deterministic)
+  bool status = ed25519_sign_checked(ut_txn_info->hash,
+                                     CANTON_HASH_SIZE,
+                                     hdnode.private_key,
+                                     hdnode.public_key + 1,
+                                     sig->signature);
 
   memzero(seed, sizeof(seed));
   memzero(&hdnode, sizeof(hdnode));
 
-  return true;
+  if (!status) {
+    canton_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+  }
+  return status;
 }
 
 static bool send_signature(canton_query_t *query,
@@ -527,6 +555,10 @@ static bool send_signature(canton_query_t *query,
 void canton_sign_txn_external(canton_query_t *query) {
   canton_txn_external_context = (canton_txn_external_context_t *)malloc(
       sizeof(canton_txn_external_context_t));
+  if (NULL == canton_txn_external_context) {
+    canton_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return;
+  }
   memzero(canton_txn_external_context, sizeof(canton_txn_external_context_t));
 
   canton_external_sig_t sig = {0};

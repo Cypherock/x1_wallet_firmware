@@ -360,8 +360,11 @@ static bool decode_v31_txn(
   // the received bytes are signed, so a field the decoder would skip must be
   // rejected
   if (!canton_check_topology_txn_v31_fields(txn, txn_size) ||
-      !decode_canton_serialized_data(
-          txn, txn_size, CANTON_TOPOLOGY_TRANSACTION_V31_FIELDS, &txn_v31)) {
+      !decode_canton_serialized_data(txn,
+                                     txn_size,
+                                     CANTON_TOPOLOGY_TRANSACTION_V31_FIELDS,
+                                     &txn_v31,
+                                     sizeof(txn_v31))) {
     return false;
   }
 
@@ -677,7 +680,8 @@ static bool parse_and_hash_party_txn_proposal(
                     txn,
                     txn_size,
                     CANTON_GENERATE_TRANSACTION_REQUEST_PROPOSAL_FIELDS,
-                    &decoded_proposal);
+                    &decoded_proposal,
+                    sizeof(decoded_proposal));
     } else if (version == CANTON_TOPOLOGY_TXN_VERSION_31) {
       decoded = decode_v31_txn(txn, txn_size, &decoded_proposal);
     }
@@ -760,12 +764,18 @@ static bool sign_topology_txn(canton_topology_sig_t *sig) {
                   digest);
 
   HDNode hdnode = {0};
-  derive_hdnode_from_path(
-      canton_topology_txn_context->init_info.derivation_path,
-      canton_topology_txn_context->init_info.derivation_path_count,
-      ED25519_NAME,
-      seed,
-      &hdnode);
+  if (!derive_hdnode_from_path(
+          canton_topology_txn_context->init_info.derivation_path,
+          canton_topology_txn_context->init_info.derivation_path_count,
+          ED25519_NAME,
+          seed,
+          &hdnode)) {
+    canton_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    memzero(&hdnode, sizeof(hdnode));
+    memzero(digest, sizeof(digest));
+    memzero(seed, sizeof(seed));
+    return false;
+  }
 
   // match public key with the public key in the proposal
   if (!canton_topology_txn_context->unsigned_topology_txn.has_party_id ||
@@ -780,17 +790,21 @@ static bool sign_topology_txn(canton_topology_sig_t *sig) {
     return false;
   }
 
-  ed25519_sign(digest,
-               CANTON_HASH_SIZE,
-               hdnode.private_key,
-               hdnode.public_key + 1,
-               sig->signature);
+  // the signature is verified before release (Ed25519 is deterministic)
+  bool status = ed25519_sign_checked(digest,
+                                     CANTON_HASH_SIZE,
+                                     hdnode.private_key,
+                                     hdnode.public_key + 1,
+                                     sig->signature);
 
   memzero(digest, sizeof(digest));
   memzero(seed, sizeof(seed));
   memzero(&hdnode, sizeof(hdnode));
 
-  return true;
+  if (!status) {
+    canton_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+  }
+  return status;
 }
 
 static bool send_signature(canton_query_t *query,
@@ -820,6 +834,10 @@ static bool send_signature(canton_query_t *query,
 void canton_sign_topology_transaction(canton_query_t *query) {
   canton_topology_txn_context = (canton_topology_txn_context_t *)malloc(
       sizeof(canton_topology_txn_context_t));
+  if (NULL == canton_topology_txn_context) {
+    canton_send_error(ERROR_COMMON_ERROR_UNKNOWN_ERROR_TAG, 1);
+    return;
+  }
   memzero(canton_topology_txn_context, sizeof(canton_topology_txn_context_t));
 
   canton_topology_sig_t sig = {0};

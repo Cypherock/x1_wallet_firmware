@@ -75,6 +75,14 @@
  * PRIVATE MACROS AND DEFINES
  *****************************************************************************/
 
+// Transaction.raw field numbers (tron.proto); the fields ignored by the
+// decoder have no generated tag
+#define RAW_REF_BLOCK_BYTES_TAG 1
+#define RAW_REF_BLOCK_NUM_TAG 3
+#define RAW_REF_BLOCK_HASH_TAG 4
+#define RAW_EXPIRATION_TAG 8
+#define RAW_TIMESTAMP_TAG 14
+
 /*****************************************************************************
  * PRIVATE TYPEDEFS
  *****************************************************************************/
@@ -95,6 +103,51 @@
  * STATIC FUNCTIONS
  *****************************************************************************/
 
+/**
+ * @brief Checks that the raw transaction holds only the fields a transfer
+ * needs, each at most once.
+ * @details The whole raw transaction is signed, but only the contract and
+ * fee_limit are shown. The network charges bandwidth for every byte and a fee
+ * for a memo (custom_data), so a field the device skips could hide a cost.
+ * auths, custom_data, scripts and unknown fields are rejected.
+ */
+static bool has_only_transfer_fields(const uint8_t *buf, size_t size) {
+  pb_istream_t stream = pb_istream_from_buffer(buf, size);
+  uint32_t seen = 0;
+
+  while (0 < stream.bytes_left) {
+    pb_wire_type_t wire_type = PB_WT_VARINT;
+    uint32_t tag = 0;
+    bool eof = false;
+    if (!pb_decode_tag(&stream, &wire_type, &tag, &eof) || eof) {
+      return false;
+    }
+
+    switch (tag) {
+      case RAW_REF_BLOCK_BYTES_TAG:
+      case RAW_REF_BLOCK_NUM_TAG:
+      case RAW_REF_BLOCK_HASH_TAG:
+      case RAW_EXPIRATION_TAG:
+      case TRON_TRANSACTION_RAW_CONTRACT_TAG:
+      case RAW_TIMESTAMP_TAG:
+      case TRON_TRANSACTION_RAW_FEE_LIMIT_TAG:
+        break;
+      default:
+        return false;
+    }
+    if (0 != (seen & (1UL << tag))) {
+      return false;
+    }
+    seen |= 1UL << tag;
+
+    if (!pb_skip_field(&stream, wire_type)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 /*****************************************************************************
  * GLOBAL FUNCTIONS
  *****************************************************************************/
@@ -104,6 +157,10 @@ int tron_byte_array_to_raw_txn(uint8_t *byte_array,
   if (byte_array == NULL || raw_txn == NULL)
     return 1;
   memzero(raw_txn, sizeof(tron_transaction_raw_t));
+
+  if (!has_only_transfer_fields(byte_array, size)) {
+    return -1;
+  }
 
   pb_istream_t stream = pb_istream_from_buffer(byte_array, size);
 

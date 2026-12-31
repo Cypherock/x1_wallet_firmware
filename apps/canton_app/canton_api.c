@@ -77,6 +77,7 @@
 #include "p0_events.h"
 #include "pb.h"
 #include "pb_decode.h"
+#include "pb_depth.h"
 #include "pb_encode.h"
 
 /*****************************************************************************
@@ -87,9 +88,22 @@
  * PRIVATE MACROS AND DEFINES
  *****************************************************************************/
 
+/// Max protobuf nesting accepted for serialized canton data (about 20 levels
+/// of DAML values; each level is Value -> Record -> RecordField)
+#define CANTON_PB_MAX_DEPTH 64
+
 /*****************************************************************************
  * PRIVATE TYPEDEFS
  *****************************************************************************/
+
+/// Read position of a stream over chunked data
+typedef struct {
+  canton_chunked_data_t *data;
+  canton_data_chunk_t *chunk;
+  size_t offset;
+  /// release each chunk once it is read
+  bool release;
+} canton_chunked_reader_t;
 
 /*****************************************************************************
  * STATIC FUNCTION PROTOTYPES
@@ -198,17 +212,25 @@ bool canton_get_query(canton_query_t *query, pb_size_t exp_query_tag) {
 }
 
 bool decode_canton_serialized_data(const uint8_t *data,
-                                   uint16_t data_size,
+                                   size_t data_size,
                                    const pb_msgdesc_t *fields,
-                                   void *dest_struct) {
+                                   void *dest_struct,
+                                   size_t dest_size) {
   if (NULL == data || 0 == data_size || NULL == fields || NULL == dest_struct) {
     canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
                       ERROR_DATA_FLOW_DECODING_FAILED);
     return false;
   }
 
-  /* zero dest_struct for safety */
-  memzero(dest_struct, sizeof(dest_struct));
+  /* zero dest_struct for safety (the whole struct, not just a pointer) */
+  memzero(dest_struct, dest_size);
+
+  /* DAML values nest recursively; pb_decode has no depth limit */
+  if (!pb_check_depth(data, data_size, fields, CANTON_PB_MAX_DEPTH)) {
+    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_DECODING_FAILED);
+    return false;
+  }
 
   /* create pb stream for reading */
   pb_istream_t stream = pb_istream_from_buffer(data, data_size);
@@ -222,5 +244,119 @@ bool decode_canton_serialized_data(const uint8_t *data,
                       ERROR_DATA_FLOW_DECODING_FAILED);
   }
 
+  return status;
+}
+
+static bool read_chunked_data(pb_istream_t *stream,
+                              pb_byte_t *buf,
+                              size_t count) {
+  canton_chunked_reader_t *reader = (canton_chunked_reader_t *)stream->state;
+
+  while (0 < count) {
+    canton_data_chunk_t *chunk = reader->chunk;
+    if (NULL == chunk) {
+      return false;
+    }
+
+    size_t size = chunk->size - reader->offset;
+    if (size > count) {
+      size = count;
+    }
+    memcpy(buf, chunk->bytes + reader->offset, size);
+    buf += size;
+    count -= size;
+    reader->offset += size;
+
+    if (reader->offset == chunk->size) {
+      reader->chunk = chunk->next;
+      reader->offset = 0;
+      if (reader->release) {
+        reader->data->head = chunk->next;
+        free(chunk);
+      }
+    }
+  }
+
+  return true;
+}
+
+static pb_istream_t get_chunked_data_stream(canton_chunked_reader_t *reader,
+                                            canton_chunked_data_t *data,
+                                            bool release) {
+  reader->data = data;
+  reader->chunk = data->head;
+  reader->offset = 0;
+  reader->release = release;
+
+  pb_istream_t stream = {0};
+  stream.callback = read_chunked_data;
+  stream.state = reader;
+  stream.bytes_left = data->size;
+  return stream;
+}
+
+bool canton_chunked_data_append(canton_chunked_data_t *data,
+                                const uint8_t *bytes,
+                                size_t size) {
+  if (0 == size) {
+    return true;
+  }
+
+  canton_data_chunk_t *chunk =
+      (canton_data_chunk_t *)malloc(sizeof(canton_data_chunk_t) + size);
+  if (NULL == chunk) {
+    return false;
+  }
+  chunk->next = NULL;
+  chunk->size = size;
+  memcpy(chunk->bytes, bytes, size);
+
+  if (NULL == data->head) {
+    data->head = chunk;
+  } else {
+    data->tail->next = chunk;
+  }
+  data->tail = chunk;
+  data->size += size;
+  return true;
+}
+
+void canton_chunked_data_release(canton_chunked_data_t *data) {
+  while (NULL != data->head) {
+    canton_data_chunk_t *next = data->head->next;
+    free(data->head);
+    data->head = next;
+  }
+  data->tail = NULL;
+  data->size = 0;
+}
+
+bool decode_canton_chunked_data(canton_chunked_data_t *data,
+                                const pb_msgdesc_t *fields,
+                                void *dest_struct,
+                                size_t dest_size) {
+  if (NULL == data) {
+    return false;
+  }
+
+  bool status = false;
+  if (0 < data->size && NULL != fields && NULL != dest_struct) {
+    memzero(dest_struct, dest_size);
+
+    canton_chunked_reader_t reader = {0};
+    pb_istream_t stream = get_chunked_data_stream(&reader, data, false);
+    /* DAML values nest recursively; pb_decode has no depth limit */
+    if (pb_check_depth_stream(&stream, fields, CANTON_PB_MAX_DEPTH)) {
+      stream = get_chunked_data_stream(&reader, data, true);
+      status = pb_decode(&stream, fields, dest_struct);
+    }
+  }
+
+  canton_chunked_data_release(data);
+
+  if (!status) {
+    canton_send_error(ERROR_COMMON_ERROR_CORRUPT_DATA_TAG,
+                      ERROR_DATA_FLOW_DECODING_FAILED);
+  }
   return status;
 }

@@ -173,6 +173,9 @@ int add_wallet_to_flash(const Flash_Wallet *fwallet, uint32_t *index_OUT) {
       return ALREADY_EXISTS;
     }
   }
+  // the count can disagree with the slots if flash was corrupt
+  if (first_empty_index < 0)
+    return MEMORY_OVERFLOW;
   *index_OUT = first_empty_index;
   memcpy(
       &flash_ram_instance.wallets[*index_OUT], fwallet, sizeof(Flash_Wallet));
@@ -207,6 +210,9 @@ int add_wallet_share_to_sec_flash(const Flash_Wallet *fwallet,
       return ALREADY_EXISTS;
     }
   }
+  // the count can disagree with the slots if flash was corrupt
+  if (first_empty_index < 0)
+    return MEMORY_OVERFLOW;
   *index_OUT = first_empty_index;
   memcpy(sec_flash_instance.wallet_share_data[*index_OUT].wallet_id,
          fwallet->wallet_id,
@@ -589,9 +595,9 @@ int get_flash_wallet_nonce_by_name(const char *name, uint8_t *wallet_nonce) {
           return DOESNT_EXIST;
         }
       }
-      memcpy(wallet_nonce,
-             sec_flash_instance.wallet_share_data[walletIndex].wallet_nonce,
-             BLOCK_SIZE);
+      const uint8_t *stored_nonce =
+          sec_flash_instance.wallet_share_data[walletIndex].wallet_nonce;
+      memcpy(wallet_nonce, stored_nonce, PADDED_NONCE_SIZE);
       return SUCCESS_;
     }
   }
@@ -898,11 +904,18 @@ int set_enable_passphrase(const passphrase_config enable_passphrase,
 
 int set_auth_state(const device_auth_state _auth_state) {
   get_flash_perm_instance();
-  FW_update_auth_state(_auth_state);
+  uint32_t status = FW_update_auth_state(_auth_state);
 
   // force read from firewall
   is_flash_perm_instance_loaded = false;
   get_flash_perm_instance();
+#if USE_SIMULATOR == 0
+  // the firewall reports whether the boot marker was written
+  if (FIREWALL_TASK_SUCCESS != status)
+    return 0;
+#else
+  (void)status;
+#endif
   if (flash_perm_instance.bootData.auth_state == _auth_state)
     return 1;
   else
@@ -1017,7 +1030,11 @@ uint32_t get_first_boot_on_update() {
 
 device_auth_state get_auth_state() {
   get_flash_perm_instance();
-  return flash_perm_instance.bootData.auth_state;
+  // anything but the exact "authenticated" value reads as not authenticated
+  if (DEVICE_AUTHENTICATED != flash_perm_instance.bootData.auth_state) {
+    return DEVICE_NOT_AUTHENTICATED;
+  }
+  return DEVICE_AUTHENTICATED;
 }
 
 uint32_t get_fwSize() {
