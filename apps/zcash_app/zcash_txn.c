@@ -95,6 +95,8 @@
 /*****************************************************************************
  * PRIVATE MACROS AND DEFINES
  *****************************************************************************/
+/// Highest change address index accepted (non-hardened, scannable)
+#define ZCASH_MAX_CHANGE_INDEX 0xFFFFF
 
 /*****************************************************************************
  * PRIVATE TYPEDEFS
@@ -839,8 +841,14 @@ static bool validate_change_address(const HDNode *acc_node) {
   }
 
   memcpy(&t_node, acc_node, sizeof(HDNode));
-  hdnode_private_ckd(&t_node, 1);
-  hdnode_private_ckd(&t_node, output->changes_index);
+  // the change index is hidden from the user: keep it non-hardened and
+  // within reach of wallet scanning, or the change would look lost
+  if (ZCASH_MAX_CHANGE_INDEX < output->changes_index ||
+      !hdnode_private_ckd(&t_node, 1) ||
+      !hdnode_private_ckd(&t_node, output->changes_index)) {
+    memzero(&t_node, sizeof(HDNode));
+    return status;
+  }
   hdnode_fill_public_key(&t_node);
   status = zcash_check_script_address(output->script_pub_key.bytes,
                                       output->script_pub_key.size,
@@ -887,17 +895,25 @@ static bool sign_input(der_sig_t *signatures) {
     // generate the input digest and respective private key
     zcash_txn_input_t *input = &zcash_txn_context->inputs[idx];
     memcpy(&t_node, &node, sizeof(HDNode));
-    hdnode_private_ckd(&t_node, input->change_index);
-    hdnode_private_ckd(&t_node, input->address_index);
-    hdnode_fill_public_key(&t_node);
+    if (!hdnode_private_ckd(&t_node, input->change_index) ||
+        !hdnode_private_ckd(&t_node, input->address_index)) {
+      status = false;
+    } else {
+      hdnode_fill_public_key(&t_node);
+    }
 
-    // the derived key must own the input being spent
-    if (!zcash_check_script_address(input->script_pub_key.bytes,
+    // the derived key must own the input being spent; verify the signature
+    // before releasing it: with deterministic nonces, one faulty signature
+    // next to a good one reveals the private key
+    if (false == status ||
+        !zcash_check_script_address(input->script_pub_key.bytes,
                                     input->script_pub_key.size,
                                     t_node.public_key) ||
         !zcash_digest_input(zcash_txn_context, idx, buffer) ||
         0 != ecdsa_sign_digest(
-                 curve, t_node.private_key, buffer, signature, NULL, NULL)) {
+                 curve, t_node.private_key, buffer, signature, NULL, NULL) ||
+        0 != ecdsa_verify_digest(curve, t_node.public_key, signature, buffer)) {
+      memzero(signature, sizeof(signature));
       status = false;
     } else {
       signatures[idx].size = ecdsa_sig_to_der(signature, signatures[idx].bytes);

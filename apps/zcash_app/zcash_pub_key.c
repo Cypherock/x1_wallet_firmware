@@ -232,7 +232,9 @@ static size_t zcash_get_pub_key_address(const uint8_t *seed,
         get_curve_by_name(SECP256K1_NAME)->params, node.public_key, public_key);
   }
   if (NULL != address) {
+    // the buffer is reused (it held the prompt), so terminate the address
     memcpy(address, addr, address_length);
+    address[address_length] = '\0';
   }
   memzero(&node, sizeof(HDNode));
   return address_length;
